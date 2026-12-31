@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Human genetics ballot</title>
+<meta name="claude:search" content="A blind ballot of open research questions in human genetics proposed by language models. You pick the better of two questions in the same broad area from two hidden models, by button or arrow key, or give single questions a thumbs up or down; the standings page then ranks the models with a Bradley-Terry model, confidence intervals and a who-beat-whom table, and sets your results beside the pooled results of everyone else who has voted. Minimal white layout in a technical sans-serif and monospace type scheme, with a strip chart of your choices along the bottom. Also known as a pairwise comparison or head-to-head voting tool.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<claude-header class="bar">
+  <a class="wordmark" href="#head-to-head">Human genetics ballot</a>
+  <nav class="tabs" aria-label="Views">
+    <a href="#head-to-head" data-view="duel">Head to head</a>
+    <a href="#solo" data-view="vote">Solo</a>
+    <a href="#standings" data-view="standings">Standings</a>
+  </nav>
+</claude-header>
+
+<main id="stage">
+  <section class="loading">
+    <p class="kicker">Open research questions for 2027</p>
+    <h1 class="title">Fetching your ballot</h1>
+    <div class="loading-rule" aria-hidden="true"></div>
+  </section>
+</main>
+
+<footer class="strip" id="strip" aria-label="Your votes so far">
+  <div class="strip-label"><span id="strip-title">Head to head</span><span class="strip-note" id="strip-note"></span></div>
+  <div class="ticks" id="ticks"></div>
+  <div class="tally" id="tally"></div>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
