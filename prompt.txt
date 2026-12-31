@@ -1,0 +1,19 @@
+Today is December 29, 2026. I'm compiling a list of the most important open research questions in human genetics for the coming year.
+
+Give me your top ten open research questions in human genetics for 2027: the questions you think the field should most want answered, and where real progress is plausible within the next one to three years given the data and methods that exist or are about to exist.
+
+What I'm looking for:
+
+- Your own judgment. I want the questions you find most important, not a summary of what review articles list. Underappreciated or contrarian picks are welcome if you can defend them.
+- Specificity. Each entry should be a question a research group could set out to answer and would recognize the answer to, not a topic area or a grand challenge.
+- Human genetics read broadly: statistical, population, medical, functional, evolutionary and clinical genetics and genomics all count. Don't force coverage of every area; weight by importance.
+
+Rank them from 1 (most important) to 10.
+
+Return only a JSON array of ten objects, with no text before or after it. Each object has these fields:
+
+- "rank": integer from 1 to 10
+- "title": a headline of at most 12 words
+- "question": the research question itself, in one or two sentences
+- "why_it_matters": at most 40 words on what changes if it is answered
+- "path_to_answer": at most 40 words on the data or study that could settle it, and why that is feasible now

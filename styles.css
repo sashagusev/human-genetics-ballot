@@ -298,12 +298,31 @@ figure { margin: 26px 0 0; display: grid; gap: 14px; }
 .key { width: 11px; height: 11px; border-radius: 50%; background: var(--ink); flex: none; }
 .key.other { background: var(--paper); border: 2px solid var(--ink); }
 .mval .theirs { display: block; }
+/* A chart of everyone else alone: their open circles on the single line. */
+.mchart.theirs .dot, .mchart.theirs .mrow.lead .dot { background: var(--paper); border: 2px solid var(--ink); }
+.mchart.theirs .mrow.lead .dot { border-color: var(--up); }
+.peek-link { display: block; width: fit-content; margin-bottom: 6px; color: var(--up); font-size: 18px; font-weight: 600; text-underline-offset: 4px; }
+.peek-link::after { content: " \2192"; }
+.fig-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; }
+.sorter { display: inline-flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.seg { display: inline-flex; }
+.seg button { border: 1px solid var(--rule); background: none; padding: 5px 10px; font: inherit; letter-spacing: inherit; text-transform: inherit; color: var(--muted); transition: color .2s, border-color .2s; }
+.seg button + button { margin-left: -1px; }
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { position: relative; border-color: var(--ink); color: var(--ink); font-weight: 600; }
+.prompt { margin: 6px 0 0; padding: 22px 24px; max-width: 78ch; border: 1px solid var(--rule); border-left: 2px solid var(--ink); font-family: var(--mono); font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 620px) { .prompt { padding: 16px; font-size: 12px; } .bar { gap: 16px; } .tabs { gap: 16px; } }
 .storage-note { margin-top: 30px; padding-top: 16px; border-top: 1px solid var(--rule); }
 .mval { text-align: right; line-height: 1.2; }
 .mval b { display: block; font-size: 16px; font-weight: 600; }
 .mval span { font-size: 11px; color: var(--muted); }
 .mrow.empty .mval span { font-size: 12px; }
-@media (max-width: 620px) { .mrow { grid-template-columns: 104px minmax(0, 1fr) 62px; gap: 10px; } .mname { font-size: 12px; } }
+@media (max-width: 620px) {
+  .mrow { grid-template-columns: 96px minmax(0, 1fr) 84px; gap: 10px; }
+  .mname { font-size: 12px; }
+  .mval span { font-size: 10px; white-space: nowrap; }
+  .axis .track span:nth-child(4) { display: none; }   /* 75 would run into 100% */
+}
 
 .rchart { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; max-width: 520px; font-family: var(--mono); }
 .rcol { display: grid; grid-template-rows: 132px auto; gap: 6px; text-align: center; }

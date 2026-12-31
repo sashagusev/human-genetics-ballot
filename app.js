@@ -75,6 +75,9 @@ const state = {
   pair: null,       // head to head: {left, right} question ids on screen
   details: false,   // head to head: show "why it matters" and "path to an answer"
   view: "duel",
+  sortBy: "mine",   // standings: order the figures by "mine" or by everyone else's ("others") ranking
+  peek: false,      // standings: a visitor without enough votes asked to see everyone else's results
+  prompt: "",       // the survey prompt, shown on the About page
   ready: false,
   note: "",         // a storage problem, shown in the strip
   info: "",         // how votes are being saved, shown there when there is no problem
@@ -969,12 +972,13 @@ function countUp(node, to, animate) {
   requestAnimationFrame(step);
 }
 
-// rows: [{label, x, lo, hi, runs: [x], small, empty, other: {x, lo, hi}}] with x, lo, hi on 0-1.
-// The first non-empty row is the leader. `other` is everyone else's value for the same model,
-// drawn as an open circle on a second line.
-function dotChart(rows, animate) {
+// rows: [{key, label, x, lo, hi, runs: [x], small, empty, lead, other: {x, lo, hi}}] with x, lo, hi on 0-1.
+// The row marked `lead` is the leader, or else the first non-empty row. `other` is everyone
+// else's value for the same model, drawn as an open circle on a second line. `cls` "theirs"
+// draws the main series as open circles too, for a chart of everyone else alone.
+function dotChart(rows, animate, cls = "") {
   const paired = rows.some((r) => r.other);
-  const chart = el("div", "mchart" + (paired ? " paired" : ""));
+  const chart = el("div", "mchart" + (paired ? " paired" : "") + (cls ? " " + cls : ""));
   const axis = el("div", "mrow axis");
   const axisTrack = el("div", "track");
   [0, 25, 50, 75, 100].forEach((x) => {
@@ -989,9 +993,10 @@ function dotChart(rows, animate) {
     for (const [name, value] of Object.entries(vars)) node.style.setProperty("--" + name, (value * 100).toFixed(1));
     return node;
   };
-  const leader = rows.find((r) => !r.empty);
+  const leader = rows.find((r) => r.lead) || rows.find((r) => !r.empty);
   rows.forEach((r, i) => {
     const row = el("div", "mrow" + (r === leader ? " lead" : "") + (r.empty ? " empty" : ""));
+    if (r.key) row.dataset.key = r.key;
     row.style.setProperty("--delay", i * 90 + "ms");
     const track = el("div", "track");
     const val = el("div", "mval");
@@ -1015,12 +1020,66 @@ function dotChart(rows, animate) {
   return chart;
 }
 
-// The key for a two-series chart, with who "everyone else" is.
-function legend(voters, n, noun) {
+// The key for a two-series chart, with who "everyone else" is. alone: a chart of everyone else only.
+function legend(voters, n, noun, alone) {
   const p = el("p", "legend");
   const item = (cls, text) => { const span = el("span"); span.append(el("i", "key " + cls), text); return span; };
-  p.append(item("you", "You"), item("other", `Everyone else: ${voters} ${voters === 1 ? "voter" : "voters"}, ${n} ${noun}`));
+  if (!alone) p.append(item("you", "You"));
+  p.append(item("other", `Everyone else: ${voters} ${voters === 1 ? "voter" : "voters"}, ${n} ${noun}`));
   return p;
+}
+
+// Choose whose ranking orders the figures. One setting for the whole page; the rows slide to their new places.
+function sorter() {
+  const box = el("div", "sorter");
+  const seg = el("span", "seg");
+  for (const [value, text] of [["mine", "Your ranking"], ["others", "Everyone else's"]]) {
+    const b = el("button", "", text);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(state.sortBy === value));
+    b.addEventListener("click", () => {
+      if (state.sortBy === value) return;
+      const before = new Map([...document.querySelectorAll(".mrow[data-key]")].map((n) => [n.dataset.key, n.getBoundingClientRect().top]));
+      state.sortBy = value;
+      refresh();
+      if (reduceMotion) return;
+      document.querySelectorAll(".mrow[data-key]").forEach((n) => {
+        const dy = before.get(n.dataset.key) - n.getBoundingClientRect().top;
+        if (dy) n.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: 520, easing: EASE });
+      });
+    });
+    seg.append(b);
+  }
+  box.append(el("span", "", "Order by"), seg);
+  return box;
+}
+// The legend and the ordering control on one line above a two-series chart.
+function tools(...parts) {
+  const row = el("div", "fig-tools");
+  row.append(...parts);
+  return row;
+}
+
+// Who beat whom: st.grid read in the given order of models (rows of any standings; the index i is shared).
+function matrix(st, order) {
+  const wrap = el("div", "matrix-wrap");
+  const table = el("table", "matrix");
+  const head = el("tr");
+  head.append(el("th", "", ""));
+  order.forEach((c) => head.append(el("th", "", shortLabel(c.label))));
+  table.append(head);
+  order.forEach((r) => {
+    const tr = el("tr");
+    tr.append(el("th", "", shortLabel(r.label)));
+    order.forEach((c) => {
+      if (r.i === c.i) return tr.append(el("td", "self", "·"));
+      const won = st.grid[r.i][c.i], lost = st.grid[c.i][r.i];
+      tr.append(el("td", won > lost ? "ahead" : won < lost ? "behind" : "", won + lost ? `${won}–${lost}` : ""));
+    });
+    table.append(tr);
+  });
+  wrap.append(table);
+  return wrap;
 }
 
 // The questions with the best head-to-head records in a set of standings.
@@ -1053,6 +1112,9 @@ const note = (text, lede) => el("p", "fig-note" + (lede ? " lede" : ""), text);
 function duelFigures(s, o, animate) {
   const out = [];
   const theirs = o && Object.fromEntries(o.rows.map((r) => [r.model, r]));
+  const mineByModel = Object.fromEntries(s.rows.map((r) => [r.model, r]));
+  const byOthers = !!o && state.sortBy === "others";
+  const order = byOthers ? o.rows.map((r) => mineByModel[r.model]) : s.rows;
   let compare = null;
   if (o) {
     const both = s.rows.filter((r) => r.n && theirs[r.model].n);
@@ -1064,37 +1126,22 @@ function duelFigures(s, o, animate) {
   }
   out.push(figure(
     "Chance each model's question beats an average rival in the same area",
-    o ? legend(state.others.duelVoters, o.list.length, "choices") : null,
+    o ? tools(legend(state.others.duelVoters, o.list.length, "choices"), sorter()) : null,
     compare ? note(compare, true) : null,
-    dotChart(s.rows.map((r) => ({
-      label: r.label, empty: !r.n, x: r.score, lo: r.ci[0], hi: r.ci[1],
+    dotChart(order.map((r) => ({
+      key: "duel:" + r.model, label: r.label, empty: !r.n, lead: r === s.rows[0] && r.n > 0, x: r.score, lo: r.ci[0], hi: r.ci[1],
       small: `${r.win}–${r.loss}` + (r.tie ? `, ${r.tie} tied` : ""),
       other: theirs && theirs[r.model].n ? { x: theirs[r.model].score, lo: theirs[r.model].ci[0], hi: theirs[r.model].ci[1] } : null,
     })), animate),
     note("Strengths from a Bradley-Terry model fitted to the choices, with ties counted as half a win each. Lines are 95% intervals from resampling the choices. Under each share is the model's record in your choices: pairs won–lost. Every model is also given one drawn pair against an average opponent, which steadies the estimates early on." +
-      (o ? " Everyone else's choices are pooled, so a person who has made more choices counts for more." : " Nobody else has voted yet; their results will appear here beside yours.")),
+      (o ? " Everyone else's choices are pooled, so a person who has made more choices counts for more. The model named in blue leads your ranking, whichever order is shown." : " Nobody else has voted yet; their results will appear here beside yours.")),
   ));
 
-  // Who beat whom
-  const wrap = el("div", "matrix-wrap");
-  const table = el("table", "matrix");
-  const head = el("tr");
-  head.append(el("th", "", ""));
-  s.rows.forEach((c) => head.append(el("th", "", shortLabel(c.label))));
-  table.append(head);
-  s.rows.forEach((r) => {
-    const tr = el("tr");
-    tr.append(el("th", "", shortLabel(r.label)));
-    s.rows.forEach((c) => {
-      if (r === c) return tr.append(el("td", "self", "·"));
-      const won = s.grid[r.i][c.i], lost = s.grid[c.i][r.i];
-      const td = el("td", won > lost ? "ahead" : won < lost ? "behind" : "", won + lost ? `${won}–${lost}` : "");
-      tr.append(td);
-    });
-    table.append(tr);
-  });
-  wrap.append(table);
-  out.push(figure("Who beat whom in your choices", wrap, note("Each cell is the row model's record against the column model: pairs won–lost, ties left out.")));
+  // Who beat whom: mine, then everyone else's, both in the order chosen above
+  const cells = "Each cell is the row model's record against the column model: pairs won–lost, ties left out.";
+  const ordered = o ? ` Models are in the order of ${byOthers ? "everyone else's" : "your"} ranking.` : "";
+  out.push(figure("Who beat whom in your choices", matrix(s, order), note(cells + ordered)));
+  if (o) out.push(figure("Who beat whom among everyone else", matrix(o, order), note(`The same table for the ${o.list.length} pooled choices of everyone else.` + ordered)));
 
   // Best individual questions: mine, then everyone else's
   const mine = bestQuestions(s.record, 12);
@@ -1113,11 +1160,15 @@ function thumbFigures(done, animate) {
   const rows = thumbRows();
   const pooled = state.others.votes.filter((e) => state.byId[e.id]);
   const theirs = pooled.length ? Object.fromEntries(thumbRows(pooled).map((r) => [r.model, r])) : null;
+  const leader = rows.find((r) => r.n);
+  const order = theirs && state.sortBy === "others"
+    ? thumbRows(pooled).map((t) => rows.find((r) => r.model === t.model))
+    : rows;
   const fig1 = figure(
     "Share of each model's questions given a thumbs-up",
-    theirs ? legend(state.others.soloVoters, pooled.length, "votes") : null,
-    dotChart(rows.map((r) => ({
-      label: r.label, empty: !r.n, x: r.rate, lo: r.ci[0], hi: r.ci[1],
+    theirs ? tools(legend(state.others.soloVoters, pooled.length, "votes"), sorter()) : null,
+    dotChart(order.map((r) => ({
+      key: "solo:" + r.model, label: r.label, empty: !r.n, lead: r === leader, x: r.rate, lo: r.ci[0], hi: r.ci[1],
       runs: theirs ? [] : Object.values(r.runs).map((run) => run.up / run.n), small: `${r.up} of ${r.n}`,
       other: theirs && theirs[r.model].n ? { x: theirs[r.model].rate, lo: theirs[r.model].ci[0], hi: theirs[r.model].ci[1] } : null,
     })), animate),
@@ -1169,6 +1220,58 @@ function thumbFigures(done, animate) {
   return [fig1, fig2, fig3];
 }
 
+// Everyone else's results on their own, for a visitor who has not voted enough to have standings.
+// The lists of single questions are left out: they would show which model wrote which question.
+function othersOnly(view, o, pooled, own, animate) {
+  const solo = pooled.length ? thumbRows(pooled) : null;
+  if (o) {
+    const [a, b] = o.rows;
+    const settled = o.ahead >= 0.95;
+    const voters = state.others.duelVoters;
+    view.append(
+      el("p", "kicker", `Everyone else's standings after ${o.list.length} head-to-head choices`),
+      el("h1", "title headline", settled ? `Other voters like ${a.label} most.` : `${a.label} leads among other voters, but it isn't settled.`),
+      el("p", "dek",
+        `${voters} other ${voters === 1 ? "voter has" : "voters have"} made these choices. ${a.label}'s questions won ${a.win} of the ${a.win + a.loss} pairs decided for or against them.` +
+        (b && b.n ? ` ${b.label} is next with ${b.win} of ${b.win + b.loss}.` : "") +
+        (settled ? "" : ` ${a.label} stays ahead in ${pct(o.ahead)} of resampled ballots; 95% would settle it.`)),
+      own,
+      figure(
+        "Chance each model's question beats an average rival in the same area",
+        legend(voters, o.list.length, "choices", true),
+        dotChart(o.rows.map((r) => ({
+          key: "duel:" + r.model, label: r.label, empty: !r.n, x: r.score, lo: r.ci[0], hi: r.ci[1],
+          small: `${r.win}–${r.loss}` + (r.tie ? `, ${r.tie} tied` : ""),
+        })), animate, "theirs"),
+        note("Strengths from a Bradley-Terry model fitted to the pooled choices, with ties counted as half a win each. Lines are 95% intervals from resampling the choices. Under each share is the model's record: pairs won–lost. A person who has made more choices counts for more."),
+      ),
+      figure("Who beat whom among everyone else", matrix(o, o.rows), note("Each cell is the row model's record against the column model: pairs won–lost, ties left out.")),
+    );
+  }
+  if (solo) {
+    const voters = state.others.soloVoters;
+    const [a, b] = solo.filter((r) => r.n);
+    if (o) {
+      view.append(el("h2", "section-head", "Solo votes"));
+    } else {
+      view.append(
+        el("p", "kicker", `Everyone else's standings after ${pooled.length} solo votes`),
+        el("h1", "title headline", b ? `${a.label} leads among other voters on solo votes.` : `Only ${a.label} has votes so far.`),
+        el("p", "dek", `${a.label} earned a thumbs-up on ${a.up} of ${a.n} questions judged.` + (b ? ` ${b.label} is next with ${b.up} of ${b.n}.` : "")),
+        own,
+      );
+    }
+    view.append(figure(
+      "Share of each model's questions given a thumbs-up",
+      legend(voters, pooled.length, "votes", true),
+      dotChart(solo.map((r) => ({
+        key: "solo:" + r.model, label: r.label, empty: !r.n, x: r.rate, lo: r.ci[0], hi: r.ci[1], small: `${r.up} of ${r.n}`,
+      })), animate, "theirs"),
+      note("Circles are the share across all of a model's questions judged; lines are 95% Wilson intervals. Everyone else's votes are pooled."),
+    ));
+  }
+}
+
 function buildStandings(animate) {
   const view = el("section", "standings");
   const thumbsDone = chronological();
@@ -1178,11 +1281,31 @@ function buildStandings(animate) {
   const haveDuels = s.list.length >= UNLOCK_DUELS, haveThumbs = thumbsDone.length >= UNLOCK;
 
   if (!haveDuels && !haveThumbs) {
+    const pooled = state.others.votes.filter((e) => state.byId[e.id]);
     const back = el("a", "text-link", "Back to head to head");
     back.href = "#head-to-head";
-    const p = el("p", "dek");
-    p.append(`Judge ${UNLOCK_DUELS} pairs head to head, or cast ${UNLOCK} solo votes, to open the standings. So far: ${s.list.length} pairs and ${thumbsDone.length} solo votes. `, back, ".");
-    view.append(el("p", "kicker", "Standings"), el("h1", "title headline", "Not enough votes yet."), p);
+    const soFar = `So far: ${s.list.length} pairs and ${thumbsDone.length} solo votes. `;
+    if (state.peek && (o || pooled.length)) {
+      const own = el("p", "dek");
+      own.append(`Your own results will appear beside theirs once you have judged ${UNLOCK_DUELS} pairs head to head or cast ${UNLOCK} solo votes. ${soFar}`, back, ".");
+      othersOnly(view, o, pooled, own, animate);
+    } else {
+      const p = el("p", "dek");
+      p.append(`Judge ${UNLOCK_DUELS} pairs head to head, or cast ${UNLOCK} solo votes, to open the standings. ${soFar}`, back, ".");
+      view.append(el("p", "kicker", "Standings"), el("h1", "title headline", "Not enough votes yet."), p);
+      const more = el("p", "dek");
+      if (o || pooled.length) {
+        const voters = Math.max(state.others.duelVoters, state.others.soloVoters);
+        const peek = el("a", "peek-link", "See the results from everyone else");
+        peek.href = "#standings/everyone";
+        more.append(peek, `${voters} ${voters === 1 ? "person has" : "people have"} voted so far. Model names are shown there, so vote first if you want to judge blind.`);
+      } else if (store.backend) {
+        more.append("Nobody else has voted yet.");
+      }
+      if (more.childNodes.length) view.append(more);
+    }
+    const settle = () => view.classList.add("in");
+    if (animate && !reduceMotion) requestAnimationFrame(() => requestAnimationFrame(settle)); else settle();
     return view;
   }
 
@@ -1251,9 +1374,24 @@ function buildReset(kind, n, noun) {
   return box;
 }
 
+/* ---------- About ---------- */
+
+function buildAbout() {
+  const view = el("section", "standings about");
+  const models = [...new Set(state.questions.map((q) => q.label))];
+  view.append(
+    el("p", "kicker", "About"),
+    el("h1", "title headline", `One prompt, ${models.length} models.`),
+    el("p", "dek", "Each model was given the prompt below, word for word, three separate times. Their answers are the questions on this ballot."),
+    el("pre", "prompt", state.prompt || "The prompt didn't load. Reload the page to try again."),
+    note("Models: " + models.join(", ") + "."),
+  );
+  return view;
+}
+
 /* ---------- Routing and refresh ---------- */
 
-const ROUTES = { "#standings": "standings", "#solo": "vote", "#thumbs": "vote", "#vote": "vote" };
+const ROUTES = { "#standings": "standings", "#standings/everyone": "standings", "#about": "about", "#solo": "vote", "#thumbs": "vote", "#vote": "vote" };
 
 function show(view, animate = true) {
   state.view = view;
@@ -1265,6 +1403,10 @@ function show(view, animate = true) {
   if (view === "standings") {
     if (animate) store.backend?.refresh?.();
     const node = buildStandings(animate);
+    if (animate) node.classList.add("stage-in");
+    stage.replaceChildren(node);
+  } else if (view === "about") {
+    const node = buildAbout();
     if (animate) node.classList.add("stage-in");
     stage.replaceChildren(node);
   } else if (view === "vote") {
@@ -1279,6 +1421,7 @@ function show(view, animate = true) {
 }
 
 function route() {
+  state.peek = location.hash === "#standings/everyone";
   show(ROUTES[location.hash] || "duel");
 }
 
@@ -1288,7 +1431,7 @@ function refresh() {
   if (!state.ready) return;
   renderStrip();
   if (state.view === "standings") return show("standings", false);
-  if (busy) return;
+  if (state.view === "about" || busy) return;
   if (state.view === "vote") {
     if (!state.current || state.votes[state.current.id]) showCurrent();
     else ui.undo.disabled = !state.history.length;
@@ -1324,11 +1467,13 @@ async function start(saved = {}) {
   if (saved.pair) state.pair = saved.pair;
   state.details = !!saved.details;
   try {
-    const [questions] = await Promise.all([
+    const [questions, prompt] = await Promise.all([
       fetch("questions.json").then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+      fetch("prompt.txt").then((r) => (r.ok ? r.text() : "")).catch(() => ""),
       connect(),
     ]);
     state.questions = questions;
+    state.prompt = prompt.trim();
   } catch {
     $("#stage .title").textContent = "The questions didn't load.";
     $("#stage .kicker").textContent = "Reload the page to try again";
