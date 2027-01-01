@@ -1,15 +1,16 @@
 // Human genetics ballot: blind voting on model-proposed research questions,
 // with standings by model.
 //
-// Two ways to vote:
-//   head to head - pick the better of two questions in the same broad area from
-//                  two different models (ranked with a Bradley-Terry model)
-//   solo         - thumbs up / down on one question at a time
+// Voting is head to head: pick the more interesting of two questions in the
+// same broad area from two different models. Models are ranked with a
+// Bradley-Terry model.
 //
 // Every voter has one ballot, and everyone can read all of them, so the
 // standings can set your results beside everyone else's:
 //   ballots/<voter id>   {votes: {<questionId>: {v: 1 | -1, t: ms}},
 //                         duels: {<idA>__<idB>: {w: "a" | "b" | "tie", t: ms}}}   (ids sorted, a < b)
+// `votes` holds thumbs up / down from the Solo page, which has been removed:
+// they are no longer shown or counted, only carried along so a save doesn't drop them.
 // An entry set to null was undone. Where the ballot can't be saved online
 // (a local preview, a signed-out or view-only visitor) it stays in localStorage.
 //
@@ -18,9 +19,9 @@
 // (set up with hosting/supabase.sql); with config.json left empty, votes stay
 // in the browser.
 
-const SEED = 20270101;      // fixed, so the solo order survives a reload
-const UNLOCK = 10;          // solo votes needed before their standings open
-const UNLOCK_DUELS = 15;    // head-to-head choices needed before their standings open
+const SEED = 20270101;      // fixed, so resampled intervals don't jitter between redraws
+const UNLOCK_DUELS = 15;    // head-to-head choices needed before your standings open
+const AGREE_MIN = 6;        // judged questions a model needs before its rank correlation is shown
 const DUEL_GOAL = 150;      // length of the head-to-head strip
 const EASE = "cubic-bezier(.2,.8,.2,1)";
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -36,11 +37,6 @@ const el = (tag, cls, text) => {
 const wait = (n) => new Promise((r) => setTimeout(r, n));
 const pct = (x) => Math.round(x * 100) + "%";
 const shortLabel = (label) => label.replace(/^Claude /, "").replace(/ \(high\)$/, "");
-
-const THUMB = {
-  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>',
-  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>',
-};
 
 // The two kinds of saved decision. parse() checks a stored entry and returns
 // the form used in memory (or null); pack() is what gets stored.
@@ -62,16 +58,12 @@ const KINDS = {
 
 const state = {
   questions: [],
-  order: [],        // solo order, shuffled once with SEED
   byId: {},
   themes: {},       // theme -> questions
-  votes: {},        // mine: questionId -> {v, t}
+  votes: {},        // mine: questionId -> {v, t}; old solo votes, kept but not shown
   duels: {},        // mine: pairKey -> {a, b, w, t}
-  others: { duels: [], duelVoters: 0, votes: [], soloVoters: 0 },   // everyone else's ballots, pooled
-  skipped: [],      // solo: ids set aside this session
-  history: [],      // solo: ids voted this session, for undo
+  others: { duels: [], duelVoters: 0 },   // everyone else's head-to-head choices, pooled
   duelHistory: [],  // head to head: {key, left, right} decided this session, for undo
-  current: null,    // solo: question on screen
   pair: null,       // head to head: {left, right} question ids on screen
   details: false,   // head to head: show "why it matters" and "path to an answer"
   view: "duel",
@@ -222,13 +214,11 @@ function parseBallot(data) {
 
 // Pool everyone else's ballots. Each choice counts once, whoever made it.
 function setOthers(ballots) {
-  const others = { duels: [], duelVoters: 0, votes: [], soloVoters: 0 };
+  const others = { duels: [], duelVoters: 0 };
   for (const ballot of ballots) {
-    const duels = Object.values(ballot.duels), votes = Object.entries(ballot.votes);
+    const duels = Object.values(ballot.duels);
     if (duels.length) others.duelVoters += 1;
-    if (votes.length) others.soloVoters += 1;
     for (const d of duels) others.duels.push({ a: d.a, b: d.b, w: d.w });
-    for (const [id, x] of votes) others.votes.push({ id, v: x.v });
   }
   const key = JSON.stringify(others);
   if (key === store.othersKey) return;
@@ -369,8 +359,6 @@ function shuffled(list, rand) {
   return out;
 }
 
-const voted = () => state.order.filter((q) => state.votes[q.id]);
-const chronological = () => voted().sort((a, b) => state.votes[a.id].t - state.votes[b.id].t || (a.id < b.id ? -1 : 1));
 const pairKey = (x, y) => (x < y ? x + "__" + y : y + "__" + x);
 
 // Decided pairs whose two questions are both still on the ballot, oldest first.
@@ -379,14 +367,6 @@ function duelList() {
     .filter(([, d]) => state.byId[d.a] && state.byId[d.b])
     .map(([key, d]) => ({ key, ...d }))
     .sort((x, y) => x.t - y.t || (x.key < y.key ? -1 : 1));
-}
-
-function nextQuestion() {
-  const open = state.order.filter((q) => !state.votes[q.id]);
-  if (!open.length) return null;
-  const fresh = open.find((q) => !state.skipped.includes(q.id));
-  if (fresh) return fresh;
-  return state.byId[state.skipped.find((id) => !state.votes[id])] || open[0];
 }
 
 // Next head-to-head pair: start from the question seen least, then give it the
@@ -413,48 +393,6 @@ function nextPair() {
     return Math.random() < 0.5 ? { left: a.id, right: b.id } : { left: b.id, right: a.id };
   }
   return null;
-}
-
-function wilson(up, n) {
-  if (!n) return [0, 0];
-  const z = 1.96, p = up / n, d = 1 + (z * z) / n;
-  const mid = (p + (z * z) / (2 * n)) / d;
-  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / d;
-  return [Math.max(0, mid - half), Math.min(1, mid + half)];
-}
-
-const myVotes = () => Object.entries(state.votes).map(([id, x]) => ({ id, v: x.v }));
-
-// Thumbs-up share per model over a set of solo votes [{id, v}]: mine by default.
-function thumbRows(entries = myVotes()) {
-  const rows = new Map();
-  for (const q of state.questions) {
-    if (!rows.has(q.model)) rows.set(q.model, { model: q.model, label: q.label, up: 0, n: 0, runs: {} });
-  }
-  for (const e of entries) {
-    const q = state.byId[e.id];
-    if (!q) continue;
-    const row = rows.get(q.model);
-    const run = (row.runs[q.run] ||= { up: 0, n: 0 });
-    row.n += 1; run.n += 1;
-    if (e.v > 0) { row.up += 1; run.up += 1; }
-  }
-  // Order by a share pulled toward 50% (one imaginary up, one down) so a model
-  // with a single lucky vote does not top the table. The raw share is what's shown.
-  return [...rows.values()]
-    .map((r) => ({ ...r, rate: r.n ? r.up / r.n : -1, score: r.n ? (r.up + 1) / (r.n + 2) : -1, ci: wilson(r.up, r.n) }))
-    .sort((a, b) => b.score - a.score || b.n - a.n);
-}
-
-function rankRows() {
-  const rows = Array.from({ length: 10 }, (_, i) => ({ rank: i + 1, up: 0, n: 0 }));
-  for (const q of voted()) {
-    const row = rows[q.rank - 1];
-    if (!row) continue;
-    row.n += 1;
-    if (state.votes[q.id].v > 0) row.up += 1;
-  }
-  return rows;
 }
 
 // Bradley-Terry strengths by the MM algorithm. W[i][j] is how many pairs model
@@ -529,12 +467,46 @@ function duelStandings(list = duelList()) {
       if (state.byId[w].rank < state.byId[l].rank) rankAgree += 1;
     }
   }
-  return { list, rows, grid, ahead, record, rankAgree, rankDecided };
+  return { list, rows, grid, ahead, record, rankAgree, rankDecided, agree: rankAgreement(record) };
 }
 
-// Spearman rank correlation of two equally long lists of scores.
+// How closely a set of choices follows each model's own ranking of its questions.
+// For every model with at least AGREE_MIN questions judged, the rank correlation between
+// the rank the model gave a question (1 is its most important) and the share of pairs that
+// question won (a tie is half a win). Positive: the model's top picks won more often.
+// The interval is from resampling the model's judged questions.
+// record: {questionId: {win, loss, tie}}. Returns {model: {r, lo, hi, n}}.
+function rankAgreement(record) {
+  const points = {};
+  for (const [id, r] of Object.entries(record)) {
+    const q = state.byId[id], n = r.win + r.loss + r.tie;
+    if (!q || !n || !q.rank) continue;
+    (points[q.model] ||= []).push([-q.rank, (r.win + r.tie / 2) / n]);
+  }
+  const corr = (pts) => rankCorrelation(pts.map((p) => p[0]), pts.map((p) => p[1]));
+  const rand = mulberry32(SEED + 1), B = 300;
+  const out = {};
+  for (const [model, pts] of Object.entries(points)) {
+    if (pts.length < AGREE_MIN) continue;
+    const boots = Array.from({ length: B }, () => corr(pts.map(() => pts[Math.floor(rand() * pts.length)]))).sort((x, y) => x - y);
+    out[model] = { r: corr(pts), lo: boots[Math.floor(0.025 * B)], hi: boots[Math.floor(0.975 * B)], n: pts.length };
+  }
+  return out;
+}
+
+// Spearman rank correlation of two equally long lists of scores. Equal scores share the average of their ranks.
 function rankCorrelation(xs, ys) {
-  const ranks = (v) => { const order = v.map((x, i) => [x, i]).sort((p, q) => p[0] - q[0]); const r = []; order.forEach(([, i], pos) => { r[i] = pos; }); return r; };
+  const ranks = (v) => {
+    const order = v.map((x, i) => [x, i]).sort((p, q) => p[0] - q[0]);
+    const r = new Array(v.length);
+    for (let i = 0; i < order.length;) {
+      let j = i;
+      while (j + 1 < order.length && order[j + 1][0] === order[i][0]) j++;
+      for (let k = i; k <= j; k++) r[order[k][1]] = (i + j) / 2;
+      i = j + 1;
+    }
+    return r;
+  };
   const rx = ranks(xs), ry = ranks(ys), n = xs.length, mean = (n - 1) / 2;
   let num = 0, dx = 0, dy = 0;
   for (let i = 0; i < n; i++) { num += (rx[i] - mean) * (ry[i] - mean); dx += (rx[i] - mean) ** 2; dy += (ry[i] - mean) ** 2; }
@@ -543,14 +515,11 @@ function rankCorrelation(xs, ys) {
 
 /* ---------- Strip ---------- */
 
-// The strip shows the kind of voting on screen: solo votes in the solo view, head to head elsewhere.
+// The strip along the foot of the page: one tick per head-to-head choice, oldest first.
 // holdId: leave that decision's tick flat until its dot lands.
 function renderStrip(holdId) {
-  const thumbs = state.view === "vote";
-  const entries = thumbs
-    ? chronological().map((q) => ({ id: q.id, v: state.votes[q.id].v > 0 ? "up" : "down" }))
-    : duelList().map((d) => ({ id: d.key, v: d.w === "tie" ? "tie" : "pick" }));
-  const size = thumbs ? state.order.length : Math.max(DUEL_GOAL, Math.ceil(entries.length / 50) * 50);
+  const entries = duelList().map((d) => ({ id: d.key, v: d.w === "tie" ? "tie" : "pick" }));
+  const size = Math.max(DUEL_GOAL, Math.ceil(entries.length / 50) * 50);
 
   const ticks = $("#ticks");
   if (!ui.slots || ui.slots.length !== size) {
@@ -571,10 +540,7 @@ function renderStrip(holdId) {
 
   const part = (cls, n, word) => { const s = el("span", cls); s.append(el("b", "", String(n)), " " + word); return s; };
   const count = (v) => entries.filter((e) => e.v === v).length;
-  $("#strip-title").textContent = thumbs ? "Solo" : "Head to head";
-  $("#tally").replaceChildren(...(thumbs
-    ? [part("u", count("up"), "up"), part("d", count("down"), "down"), part("left", size - entries.length, "to go")]
-    : [part("", count("pick"), "chosen"), part("", count("tie"), "too close"), part("left", Math.max(0, DUEL_GOAL - entries.length), "to goal")]));
+  $("#tally").replaceChildren(part("", count("pick"), "chosen"), part("", count("tie"), "too close"), part("left", Math.max(0, DUEL_GOAL - entries.length), "to goal"));
   refreshNote();
 }
 function refreshNote() { $("#strip-note").textContent = state.note || state.info; }
@@ -659,6 +625,9 @@ function buildDuelView() {
   ui.duelKicker = el("p", "kicker", "Head to head complete");
   ui.milestone = el("span", "kicker milestone");
   kickerRow.append(ui.duelKicker, ui.milestone);
+  // What to do, shown above the first pair only. It leaves once the first choice is made.
+  ui.intro = risingTitle("p", "Select the research question you think is more interesting");
+  ui.intro.classList.add("intro");
 
   ui.sides = { left: el("article", "side left"), right: el("article", "side right") };
   ui.pairBox = el("div", "pair");
@@ -695,7 +664,7 @@ function buildDuelView() {
   ui.duelUndo.addEventListener("click", undoDuel);
 
   ui.duelView = view;
-  view.append(kickerRow, ui.pairBox, ui.duelControls);
+  view.append(kickerRow, ui.intro, ui.pairBox, ui.duelControls);
   syncDetailsLabel();
   return view;
 }
@@ -708,6 +677,18 @@ function toggleDetails() {
   state.details = !state.details;
   ui.duelView.classList.toggle("details", state.details);
   syncDetailsLabel();
+}
+
+// The instruction is on screen only above a voter's very first pair.
+function syncIntro() {
+  ui.intro.hidden = !state.pair || duelList().length > 0;
+}
+// Its words slide up and out one after another. Returns the animations, to wait for and then cancel.
+function leaveIntro() {
+  return [...ui.intro.querySelectorAll(".w > span")].map((word, i) => word.animate(
+    [{ transform: "none", opacity: 1 }, { transform: "translateY(-110%)", opacity: 0 }],
+    { duration: ms(300), delay: ms(i * 16), easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" },
+  ));
 }
 
 function fillSide(side, q, offset) {
@@ -732,6 +713,7 @@ function showPair(force) {
   ui.duelUndo.disabled = !state.duelHistory.length;
   ui.duelKicker.hidden = !!state.pair;
   ui.tie.hidden = ui.detailsBtn.hidden = !state.pair;
+  syncIntro();
   if (!state.pair) {
     const link = el("a", "text-link", "See the standings");
     link.href = "#standings";
@@ -749,6 +731,7 @@ async function decide(choice) {
   const pair = state.pair;
   if (!pair || busy || state.view !== "duel") return;
   busy = true;
+  const introShown = !ui.intro.hidden;
   const key = pairKey(pair.left, pair.right);
   const [a, b] = pair.left < pair.right ? [pair.left, pair.right] : [pair.right, pair.left];
   const winner = choice === "tie" ? null : pair[choice];
@@ -775,6 +758,7 @@ async function decide(choice) {
     ui.sides[other].classList.add("lost");
     anims = [fade(ui.sides[other], 22, 0), fade(ui.sides[choice], -16, 170)];
   }
+  if (introShown) anims.push(...leaveIntro());
   await Promise.all(anims.map((x) => x.finished.catch(() => {})));
   showPair();
   anims.forEach((x) => x.cancel());
@@ -793,172 +777,6 @@ function undoDuel() {
   showPair({ left: last.left, right: last.right });
 }
 
-/* ---------- Solo view (one question, thumbs up or down) ---------- */
-
-function buildVoteView() {
-  const view = el("section", "vote");
-  ui.card = el("article", "card");
-  ui.card.setAttribute("aria-live", "polite");
-
-  ui.down = button("vote-btn down", "←", "Thumbs down", THUMB.down);
-  ui.up = button("vote-btn up", "→", "Thumbs up", THUMB.up);
-  ui.skip = button("quiet", "S", "Skip for now");
-  ui.undo = button("quiet", "U", "Undo");
-  ui.controls = el("div", "controls");
-  ui.controls.append(ui.down, ui.up, el("span", "spacer"), ui.skip, ui.undo);
-
-  ui.down.addEventListener("click", () => castVote(-1));
-  ui.up.addEventListener("click", () => castVote(1));
-  ui.skip.addEventListener("click", skip);
-  ui.undo.addEventListener("click", undo);
-  enableDrag(ui.card);
-
-  view.append(ui.card, ui.controls);
-  return view;
-}
-
-// from: -1 / 1 slides the card in from that side (used by undo); 0 rises in place.
-function fillCard(q, from = 0) {
-  const total = state.order.length;
-  ui.card.style.transform = "";
-  setLean(0);
-  ui.undo.disabled = !state.history.length;
-
-  if (!q) {
-    const link = el("a", "text-link", "See the standings");
-    link.href = "#standings";
-    const p = el("p", "question rise");
-    p.style.setProperty("--d", "120ms");
-    p.append("Every question has a vote. ", link, ".");
-    ui.card.replaceChildren(el("p", "kicker rise", "Ballot complete"), el("h1", "title rise", `All ${total} judged.`), p);
-    ui.down.hidden = ui.up.hidden = ui.skip.hidden = true;
-    return;
-  }
-  ui.down.hidden = ui.up.hidden = ui.skip.hidden = false;
-
-  const kickerRow = el("div", "kicker-row rise");
-  ui.milestone = el("span", "kicker milestone");
-  kickerRow.append(ui.milestone);   // empty unless a milestone message is showing
-  const question = el("p", "question rise", q.question);
-  question.style.setProperty("--d", "140ms");
-
-  ui.card.replaceChildren(kickerRow, risingTitle("h1", q.title), question, notesList(q, 230));
-  if (from) {
-    ui.card.animate(
-      [{ transform: `translateX(${from * 140}px) rotate(${from * 3}deg)`, opacity: 0 }, { transform: "none", opacity: 1 }],
-      { duration: ms(420), easing: EASE },
-    );
-  }
-}
-
-function showCurrent(forceId, from = 0) {
-  state.current = forceId ? state.byId[forceId] : nextQuestion();
-  fillCard(state.current, from);
-}
-
-// dir: 1 right, -1 left, 0 straight down (skip / undo).
-async function exitCard(dir) {
-  const start = ui.card.style.transform || "none";
-  const end = dir ? `translateX(${dir * 190}px) rotate(${dir * 5}deg)` : "translateY(26px)";
-  const anim = ui.card.animate(
-    [{ transform: start, opacity: 1 }, { transform: end, opacity: 0 }],
-    { duration: ms(230), easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" },
-  );
-  await anim.finished.catch(() => {});
-  return anim;
-}
-
-function setLean(x) {
-  const lean = Math.max(-1, Math.min(1, x));
-  ui.up?.style.setProperty("--tint", Math.round(Math.max(lean, 0) * 100) + "%");
-  ui.down?.style.setProperty("--tint", Math.round(Math.max(-lean, 0) * 100) + "%");
-}
-
-async function castVote(v) {
-  const q = state.current;
-  if (!q || busy || state.view !== "vote") return;
-  busy = true;
-  state.votes[q.id] = { v, t: stamp() };
-  state.history.push(q.id);
-  state.skipped = state.skipped.filter((id) => id !== q.id);
-  persist("votes", q.id);
-
-  const n = voted().length;
-  const pressed = v > 0 ? ui.up : ui.down;
-  pressed.classList.add("hot");
-  renderStrip(q.id);
-  flyDot(pressed, n - 1, `var(--${v > 0 ? "up" : "down"})`, v > 0 ? -7 : 7, () => !!state.votes[q.id]);
-  const anim = await exitCard(v);
-  pressed.classList.remove("hot");
-  showCurrent();
-  anim.cancel();
-  const total = state.order.length;
-  if (n === UNLOCK) announce("Standings are open", true);
-  else if (n % 10 === 0 && n < total) announce(n * 2 === total ? "Halfway" : total - n === 10 ? "Ten to go" : `${n} judged`, false);
-  busy = false;
-}
-
-async function skip() {
-  const q = state.current;
-  if (!q || busy || state.view !== "vote") return;
-  busy = true;
-  state.skipped = [...state.skipped.filter((id) => id !== q.id), q.id];
-  const anim = await exitCard(0);
-  showCurrent();
-  anim.cancel();
-  busy = false;
-}
-
-async function undo() {
-  if (busy || state.view !== "vote") return;
-  const id = state.history.pop();
-  if (!id) return;
-  const vote = state.votes[id];
-  busy = true;
-  if (vote) { delete state.votes[id]; persist("votes", id); }
-  renderStrip();
-  const anim = await exitCard(0);
-  showCurrent(id, vote ? vote.v : 0);
-  anim.cancel();
-  busy = false;
-}
-
-function enableDrag(card) {
-  let start = null, dx = 0, dragging = false;
-  card.addEventListener("pointerdown", (e) => {
-    if (busy || e.button || !state.current) return;
-    start = { x: e.clientX, y: e.clientY, id: e.pointerId };
-    dx = 0; dragging = false;
-  });
-  card.addEventListener("pointermove", (e) => {
-    if (!start || e.pointerId !== start.id) return;
-    dx = e.clientX - start.x;
-    if (!dragging) {
-      if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(e.clientY - start.y)) return;
-      dragging = true;
-      card.setPointerCapture(e.pointerId);
-      card.classList.add("dragging");
-      getSelection()?.removeAllRanges();
-    }
-    card.style.transform = `translateX(${dx}px) rotate(${dx / 50}deg)`;
-    setLean(dx / 130);
-  });
-  const end = (e) => {
-    if (!start || e.pointerId !== start.id) return;
-    const was = dragging;
-    start = null; dragging = false;
-    card.classList.remove("dragging");
-    if (!was) return;
-    if (e.type === "pointerup" && Math.abs(dx) > 120) return castVote(dx > 0 ? 1 : -1);
-    const from = card.style.transform;
-    card.style.transform = "";
-    setLean(0);
-    card.animate([{ transform: from }, { transform: "none" }], { duration: ms(320), easing: EASE });
-  };
-  card.addEventListener("pointerup", end);
-  card.addEventListener("pointercancel", end);
-}
-
 /* ---------- Standings ---------- */
 
 function countUp(node, to, animate) {
@@ -972,18 +790,24 @@ function countUp(node, to, animate) {
   requestAnimationFrame(step);
 }
 
-// rows: [{key, label, x, lo, hi, runs: [x], small, empty, lead, other: {x, lo, hi}}] with x, lo, hi on 0-1.
+// The two scales a dot chart can have. Positions are always 0-1 along the track; text() turns one into the value shown.
+const SHARE = { cls: "", ticks: ["0", "25", "50", "75", "100%"], text: null };   // a share, counted up as a percentage
+const signed = (r) => (r < 0 ? "−" : "") + Math.abs(r).toFixed(2);
+const CORR = { cls: " signed", ticks: ["−1", "−0.5", "0", "0.5", "1"], text: (x) => signed(x * 2 - 1) };   // a correlation, -1 to 1
+const corrPos = (a) => ({ x: (a.r + 1) / 2, lo: (a.lo + 1) / 2, hi: (a.hi + 1) / 2 });
+
+// rows: [{key, label, x, lo, hi, runs: [x], small, empty, emptyText, lead, other: {x, lo, hi}}] with x, lo, hi on 0-1.
 // The row marked `lead` is the leader, or else the first non-empty row. `other` is everyone
 // else's value for the same model, drawn as an open circle on a second line. `cls` "theirs"
 // draws the main series as open circles too, for a chart of everyone else alone.
-function dotChart(rows, animate, cls = "") {
+function dotChart(rows, animate, cls = "", scale = SHARE) {
   const paired = rows.some((r) => r.other);
-  const chart = el("div", "mchart" + (paired ? " paired" : "") + (cls ? " " + cls : ""));
+  const chart = el("div", "mchart" + (paired ? " paired" : "") + (cls ? " " + cls : "") + scale.cls);
   const axis = el("div", "mrow axis");
   const axisTrack = el("div", "track");
-  [0, 25, 50, 75, 100].forEach((x) => {
-    const tick = el("span", "", x === 100 ? "100%" : String(x));
-    tick.style.left = x + "%";
+  scale.ticks.forEach((text, i) => {
+    const tick = el("span", "", text);
+    tick.style.left = i * 25 + "%";
     axisTrack.append(tick);
   });
   axis.append(el("div"), axisTrack, el("div"));
@@ -1001,18 +825,18 @@ function dotChart(rows, animate, cls = "") {
     const track = el("div", "track");
     const val = el("div", "mval");
     if (r.empty) {
-      val.append(el("span", "", "No votes yet"));
+      val.append(el("span", "", r.emptyText || "No votes yet"));
     } else {
       track.append(mark("ci", { lo: r.lo, hi: r.hi }));
       for (const x of r.runs || []) track.append(mark("run", { x }));
       track.append(mark("dot", { x: r.x }));
       const big = el("b");
-      countUp(big, Math.round(r.x * 100), animate);
+      if (scale.text) big.textContent = scale.text(r.x); else countUp(big, Math.round(r.x * 100), animate);
       val.append(big, el("span", "", r.small));
     }
     if (r.other) {
       track.append(mark("ci other", { lo: r.other.lo, hi: r.other.hi }), mark("dot other", { x: r.other.x }));
-      val.append(el("span", "theirs", "others " + pct(r.other.x)));
+      val.append(el("span", "theirs", "others " + (scale.text ? scale.text(r.other.x) : pct(r.other.x))));
     }
     row.append(el("div", "mname", r.label), track, val);
     chart.append(row);
@@ -1108,6 +932,9 @@ function figure(title, ...parts) {
 }
 const note = (text, lede) => el("p", "fig-note" + (lede ? " lede" : ""), text);
 
+const AGREE_TITLE = "Correlation between each model's own ranking of its questions and how they fared";
+const AGREE_NOTE = `Each model ranked its ten questions from 1 (most important) to 10, in each of three runs. This is the rank correlation (Spearman) between that rank and the share of pairs a question won, ties counted as half a win, over the model's questions judged at least once. At 1 the model's top-ranked questions won most often, at 0 its ranking says nothing about which questions won, at −1 its lowest-ranked questions won most. Lines are 95% intervals from resampling the questions. A model needs ${AGREE_MIN} judged questions to be shown.`;
+
 // s: my standings. o: everyone else's, or null when nobody else has voted.
 function duelFigures(s, o, animate) {
   const out = [];
@@ -1143,159 +970,101 @@ function duelFigures(s, o, animate) {
   out.push(figure("Who beat whom in your choices", matrix(s, order), note(cells + ordered)));
   if (o) out.push(figure("Who beat whom among everyone else", matrix(o, order), note(`The same table for the ${o.list.length} pooled choices of everyone else.` + ordered)));
 
+  // Does each model's own ranking of its questions match how they fared?
+  const agreeRows = order.map((r) => {
+    const mine = s.agree[r.model], other = o?.agree[r.model];
+    return {
+      key: "agree:" + r.model, label: r.label, lead: r === s.rows[0] && r.n > 0, empty: !mine, emptyText: "Too few judged",
+      ...(mine ? { ...corrPos(mine), small: `${mine.n} questions` } : {}),
+      other: other ? corrPos(other) : null,
+    };
+  });
+  if (agreeRows.some((r) => !r.empty || r.other)) {
+    const share = (st) => `${st.rankAgree} of ${st.rankDecided} pairs (${pct(st.rankAgree / st.rankDecided)})`;
+    const pairs = s.rankDecided
+      ? `When two questions carried different ranks from their own models, you picked the higher-ranked one in ${share(s)}.` +
+        (o && o.rankDecided ? ` Everyone else did in ${share(o)}.` : "")
+      : "";
+    out.push(figure(
+      AGREE_TITLE,
+      o ? legend(state.others.duelVoters, o.list.length, "choices") : null,
+      pairs ? note(pairs, true) : null,
+      dotChart(agreeRows, animate, "", CORR),
+      note(AGREE_NOTE + " Under each value is how many of the model's 30 questions you have judged." + ordered),
+    ));
+  }
+
   // Best individual questions: mine, then everyone else's
   const mine = bestQuestions(s.record, 12);
-  if (mine) {
-    const agree = s.rankDecided
-      ? note(`When two questions carried different ranks from their own models, you picked the higher-ranked one in ${s.rankAgree} of ${s.rankDecided} pairs (${pct(s.rankAgree / s.rankDecided)}).`, true)
-      : null;
-    out.push(figure("Questions with the best records in your choices", agree, mine, buildReset("duels", s.list.length, "head-to-head choices")));
-  }
+  if (mine) out.push(figure("Questions with the best records in your choices", mine, buildReset(s.list.length)));
   const others = o && bestQuestions(o.record, 8);
   if (others) out.push(figure("Questions with the best records among everyone else", others));
   return out;
 }
 
-function thumbFigures(done, animate) {
-  const rows = thumbRows();
-  const pooled = state.others.votes.filter((e) => state.byId[e.id]);
-  const theirs = pooled.length ? Object.fromEntries(thumbRows(pooled).map((r) => [r.model, r])) : null;
-  const leader = rows.find((r) => r.n);
-  const order = theirs && state.sortBy === "others"
-    ? thumbRows(pooled).map((t) => rows.find((r) => r.model === t.model))
-    : rows;
-  const fig1 = figure(
-    "Share of each model's questions given a thumbs-up",
-    theirs ? tools(legend(state.others.soloVoters, pooled.length, "votes"), sorter()) : null,
-    dotChart(order.map((r) => ({
-      key: "solo:" + r.model, label: r.label, empty: !r.n, lead: r === leader, x: r.rate, lo: r.ci[0], hi: r.ci[1],
-      runs: theirs ? [] : Object.values(r.runs).map((run) => run.up / run.n), small: `${r.up} of ${r.n}`,
-      other: theirs && theirs[r.model].n ? { x: theirs[r.model].rate, lo: theirs[r.model].ci[0], hi: theirs[r.model].ci[1] } : null,
-    })), animate),
-    note("Circles are the share across all of a model's questions judged; lines are 95% Wilson intervals. Models with few votes are ranked as if they had one extra thumbs-up and one extra thumbs-down." +
-      (theirs ? " Everyone else's votes are pooled." : " Small open circles are a model's separate runs of the same prompt. Nobody else has cast solo votes yet.")),
-  );
-
-  const ranks = rankRows();
-  const rchart = el("div", "rchart");
-  ranks.forEach((r, i) => {
-    const col = el("div", "rcol");
-    col.style.setProperty("--delay", 200 + i * 50 + "ms");
-    const wrap = el("div", "rbar-wrap");
-    const bar = el("div", "rbar");
-    bar.style.setProperty("--h", r.n ? Math.round((r.up / r.n) * 100) : 0);
-    wrap.append(el("em", "", r.n ? pct(r.up / r.n) : "–"), bar);
-    col.append(wrap, el("span", "", String(r.rank)));
-    rchart.append(col);
-  });
-  const sum = (list) => list.reduce((acc, r) => ({ up: acc.up + r.up, n: acc.n + r.n }), { up: 0, n: 0 });
-  const top = sum(ranks.slice(0, 3)), bottom = sum(ranks.slice(7));
-  const fig2 = figure(
-    "Thumbs-up share by the rank each model gave its own question",
-    top.n && bottom.n ? note(`You gave a thumbs-up to ${pct(top.up / top.n)} of the questions models ranked in their own top three, and to ${pct(bottom.up / bottom.n)} of those they ranked eighth to tenth.`, true) : null,
-    rchart,
-    note("All models pooled. Bars that fall from left to right mean your taste follows theirs."),
-  );
-
-  const ledger = el("ol", "ledger");
-  for (const q of [...done].reverse()) {
-    const li = el("li");
-    const isUp = state.votes[q.id].v > 0;
-    const mark = el("button", "mark " + (isUp ? "up" : "down"));
-    mark.type = "button";
-    mark.setAttribute("aria-label", isUp ? "Thumbs up. Change to thumbs down" : "Thumbs down. Change to thumbs up");
-    mark.title = "Change this vote";
-    mark.insertAdjacentHTML("beforeend", isUp ? THUMB.up : THUMB.down);
-    mark.addEventListener("click", () => {
-      state.votes[q.id] = { v: isUp ? -1 : 1, t: state.votes[q.id].t };
-      persist("votes", q.id);
-      refresh();
-    });
-    const body = el("div");
-    body.append(el("span", "l-title", q.title), el("span", "l-meta", `${q.label} · run ${q.run} · its No. ${q.rank}`));
-    li.append(mark, body);
-    ledger.append(li);
-  }
-  const fig3 = figure("Every solo vote, with the model revealed", note("Most recent first. Select a thumb to change that vote."), ledger, buildReset("votes", done.length, "solo votes"));
-  return [fig1, fig2, fig3];
-}
-
 // Everyone else's results on their own, for a visitor who has not voted enough to have standings.
 // The lists of single questions are left out: they would show which model wrote which question.
-function othersOnly(view, o, pooled, own, animate) {
-  const solo = pooled.length ? thumbRows(pooled) : null;
-  if (o) {
-    const [a, b] = o.rows;
-    const settled = o.ahead >= 0.95;
-    const voters = state.others.duelVoters;
-    view.append(
-      el("p", "kicker", `Everyone else's standings after ${o.list.length} head-to-head choices`),
-      el("h1", "title headline", settled ? `Other voters like ${a.label} most.` : `${a.label} leads among other voters, but it isn't settled.`),
-      el("p", "dek",
-        `${voters} other ${voters === 1 ? "voter has" : "voters have"} made these choices. ${a.label}'s questions won ${a.win} of the ${a.win + a.loss} pairs decided for or against them.` +
-        (b && b.n ? ` ${b.label} is next with ${b.win} of ${b.win + b.loss}.` : "") +
-        (settled ? "" : ` ${a.label} stays ahead in ${pct(o.ahead)} of resampled ballots; 95% would settle it.`)),
-      own,
-      figure(
-        "Chance each model's question beats an average rival in the same area",
-        legend(voters, o.list.length, "choices", true),
-        dotChart(o.rows.map((r) => ({
-          key: "duel:" + r.model, label: r.label, empty: !r.n, x: r.score, lo: r.ci[0], hi: r.ci[1],
-          small: `${r.win}–${r.loss}` + (r.tie ? `, ${r.tie} tied` : ""),
-        })), animate, "theirs"),
-        note("Strengths from a Bradley-Terry model fitted to the pooled choices, with ties counted as half a win each. Lines are 95% intervals from resampling the choices. Under each share is the model's record: pairs won–lost. A person who has made more choices counts for more."),
-      ),
-      figure("Who beat whom among everyone else", matrix(o, o.rows), note("Each cell is the row model's record against the column model: pairs won–lost, ties left out.")),
-    );
-  }
-  if (solo) {
-    const voters = state.others.soloVoters;
-    const [a, b] = solo.filter((r) => r.n);
-    if (o) {
-      view.append(el("h2", "section-head", "Solo votes"));
-    } else {
-      view.append(
-        el("p", "kicker", `Everyone else's standings after ${pooled.length} solo votes`),
-        el("h1", "title headline", b ? `${a.label} leads among other voters on solo votes.` : `Only ${a.label} has votes so far.`),
-        el("p", "dek", `${a.label} earned a thumbs-up on ${a.up} of ${a.n} questions judged.` + (b ? ` ${b.label} is next with ${b.up} of ${b.n}.` : "")),
-        own,
-      );
-    }
-    view.append(figure(
-      "Share of each model's questions given a thumbs-up",
-      legend(voters, pooled.length, "votes", true),
-      dotChart(solo.map((r) => ({
-        key: "solo:" + r.model, label: r.label, empty: !r.n, x: r.rate, lo: r.ci[0], hi: r.ci[1], small: `${r.up} of ${r.n}`,
+function othersOnly(view, o, own, animate) {
+  const [a, b] = o.rows;
+  const settled = o.ahead >= 0.95;
+  const voters = state.others.duelVoters;
+  const agreeRows = o.rows.map((r) => {
+    const x = o.agree[r.model];
+    return { key: "agree:" + r.model, label: r.label, empty: !x, emptyText: "Too few judged", ...(x ? { ...corrPos(x), small: `${x.n} questions` } : {}) };
+  });
+  view.append(
+    el("p", "kicker", `Everyone else's standings after ${o.list.length} head-to-head choices`),
+    el("h1", "title headline", settled ? `Other voters like ${a.label} most.` : `${a.label} leads among other voters, but it isn't settled.`),
+    el("p", "dek",
+      `${voters} other ${voters === 1 ? "voter has" : "voters have"} made these choices. ${a.label}'s questions won ${a.win} of the ${a.win + a.loss} pairs decided for or against them.` +
+      (b && b.n ? ` ${b.label} is next with ${b.win} of ${b.win + b.loss}.` : "") +
+      (settled ? "" : ` ${a.label} stays ahead in ${pct(o.ahead)} of resampled ballots; 95% would settle it.`)),
+    own,
+    figure(
+      "Chance each model's question beats an average rival in the same area",
+      legend(voters, o.list.length, "choices", true),
+      dotChart(o.rows.map((r) => ({
+        key: "duel:" + r.model, label: r.label, empty: !r.n, x: r.score, lo: r.ci[0], hi: r.ci[1],
+        small: `${r.win}–${r.loss}` + (r.tie ? `, ${r.tie} tied` : ""),
       })), animate, "theirs"),
-      note("Circles are the share across all of a model's questions judged; lines are 95% Wilson intervals. Everyone else's votes are pooled."),
+      note("Strengths from a Bradley-Terry model fitted to the pooled choices, with ties counted as half a win each. Lines are 95% intervals from resampling the choices. Under each share is the model's record: pairs won–lost. A person who has made more choices counts for more."),
+    ),
+    figure("Who beat whom among everyone else", matrix(o, o.rows), note("Each cell is the row model's record against the column model: pairs won–lost, ties left out.")),
+  );
+  if (agreeRows.some((r) => !r.empty)) {
+    view.append(figure(
+      AGREE_TITLE,
+      legend(voters, o.list.length, "choices", true),
+      o.rankDecided ? note(`When two questions carried different ranks from their own models, other voters picked the higher-ranked one in ${o.rankAgree} of ${o.rankDecided} pairs (${pct(o.rankAgree / o.rankDecided)}).`, true) : null,
+      dotChart(agreeRows, animate, "theirs", CORR),
+      note(AGREE_NOTE + " Under each value is how many of the model's 30 questions have been judged."),
     ));
   }
 }
 
 function buildStandings(animate) {
   const view = el("section", "standings");
-  const thumbsDone = chronological();
   const s = duelStandings();
   const theirDuels = state.others.duels.filter((d) => state.byId[d.a] && state.byId[d.b]);
   const o = theirDuels.length ? duelStandings(theirDuels) : null;
-  const haveDuels = s.list.length >= UNLOCK_DUELS, haveThumbs = thumbsDone.length >= UNLOCK;
+  const settle = () => view.classList.add("in");
+  const enter = () => { if (animate && !reduceMotion) requestAnimationFrame(() => requestAnimationFrame(settle)); else settle(); };
 
-  if (!haveDuels && !haveThumbs) {
-    const pooled = state.others.votes.filter((e) => state.byId[e.id]);
+  if (s.list.length < UNLOCK_DUELS) {
     const back = el("a", "text-link", "Back to head to head");
     back.href = "#head-to-head";
-    const soFar = `So far: ${s.list.length} pairs and ${thumbsDone.length} solo votes. `;
-    if (state.peek && (o || pooled.length)) {
+    const soFar = `So far: ${s.list.length} ${s.list.length === 1 ? "pair" : "pairs"}. `;
+    if (state.peek && o) {
       const own = el("p", "dek");
-      own.append(`Your own results will appear beside theirs once you have judged ${UNLOCK_DUELS} pairs head to head or cast ${UNLOCK} solo votes. ${soFar}`, back, ".");
-      othersOnly(view, o, pooled, own, animate);
+      own.append(`Your own results will appear beside theirs once you have judged ${UNLOCK_DUELS} pairs head to head. ${soFar}`, back, ".");
+      othersOnly(view, o, own, animate);
     } else {
       const p = el("p", "dek");
-      p.append(`Judge ${UNLOCK_DUELS} pairs head to head, or cast ${UNLOCK} solo votes, to open the standings. ${soFar}`, back, ".");
+      p.append(`Judge ${UNLOCK_DUELS} pairs head to head to open the standings. ${soFar}`, back, ".");
       view.append(el("p", "kicker", "Standings"), el("h1", "title headline", "Not enough votes yet."), p);
       const more = el("p", "dek");
-      if (o || pooled.length) {
-        const voters = Math.max(state.others.duelVoters, state.others.soloVoters);
+      if (o) {
+        const voters = state.others.duelVoters;
         const peek = el("a", "peek-link", "See the results from everyone else");
         peek.href = "#standings/everyone";
         more.append(peek, `${voters} ${voters === 1 ? "person has" : "people have"} voted so far. Model names are shown there, so vote first if you want to judge blind.`);
@@ -1304,67 +1073,48 @@ function buildStandings(animate) {
       }
       if (more.childNodes.length) view.append(more);
     }
-    const settle = () => view.classList.add("in");
-    if (animate && !reduceMotion) requestAnimationFrame(() => requestAnimationFrame(settle)); else settle();
+    enter();
     return view;
   }
 
-  if (haveDuels) {
-    const [a, b] = s.rows;
-    const settled = s.ahead >= 0.95;
-    const head = settled ? `You like ${a.label} most.` : `${a.label} leads, but it isn't settled.`;
-    const dek =
-      `${a.label}'s questions won ${a.win} of the ${a.win + a.loss} pairs you decided for or against them. ` +
-      `${b.label} is next with ${b.win} of ${b.win + b.loss}. ` +
-      (settled ? "" : `${a.label} stays ahead in ${pct(s.ahead)} of resampled ballots; 95% would settle it.`);
-    view.append(
-      el("p", "kicker", `Standings after ${s.list.length} head-to-head choices`),
-      el("h1", "title headline", head),
-      el("p", "dek", dek),
-      el("p", "dek", "Each pair sets two models' questions from the same broad area against each other. Model names stay hidden while you vote."),
-      ...duelFigures(s, o, animate),
-    );
-  }
-
-  if (haveThumbs) {
-    if (haveDuels) {
-      view.append(el("h2", "section-head", "Solo votes"));
-    } else {
-      const rows = thumbRows().filter((r) => r.n);
-      const [a, b] = rows;
-      view.append(
-        el("p", "kicker", `Standings after ${thumbsDone.length} solo votes`),
-        el("h1", "title headline", b ? `${a.label} leads on solo votes.` : `Only ${a.label} has votes so far.`),
-        el("p", "dek", b ? `${a.label} earned a thumbs-up on ${a.up} of ${a.n} questions judged so far. ${b.label} is next with ${b.up} of ${b.n}.` : ""),
-        el("p", "dek", `Judge ${UNLOCK_DUELS} pairs head to head for a ranking with fewer hard calls. You have judged ${s.list.length}.`),
-      );
-    }
-    view.append(...thumbFigures(thumbsDone, animate));
-  }
+  const [a, b] = s.rows;
+  const settled = s.ahead >= 0.95;
+  const head = settled ? `You like ${a.label} most.` : `${a.label} leads, but it isn't settled.`;
+  const dek =
+    `${a.label}'s questions won ${a.win} of the ${a.win + a.loss} pairs you decided for or against them. ` +
+    `${b.label} is next with ${b.win} of ${b.win + b.loss}. ` +
+    (settled ? "" : `${a.label} stays ahead in ${pct(s.ahead)} of resampled ballots; 95% would settle it.`);
+  view.append(
+    el("p", "kicker", `Standings after ${s.list.length} head-to-head choices`),
+    el("h1", "title headline", head),
+    el("p", "dek", dek),
+    el("p", "dek", "Each pair sets two models' questions from the same broad area against each other. Model names stay hidden while you vote."),
+    ...duelFigures(s, o, animate),
+  );
 
   // Who can see what, since nothing else on the page says so.
   view.append(el("p", "fig-note storage-note", savesOnline()
     ? store.backend.privacy
     : "Your votes are kept in this browser only and are not part of anyone else's figures."));
-
-  const settle = () => view.classList.add("in");
-  if (animate && !reduceMotion) requestAnimationFrame(() => requestAnimationFrame(settle)); else settle();
+  enter();
   return view;
 }
 
-function buildReset(kind, n, noun) {
+// Erase my head-to-head choices, after a second click to confirm.
+function buildReset(n) {
   const box = el("div", "reset");
-  const ask = el("button", "", `Erase ${noun}`);
+  const ask = el("button", "", "Erase head-to-head choices");
   ask.type = "button";
   ask.addEventListener("click", () => {
-    const yes = el("button", "danger", `Erase all ${n} ${noun}`);
+    const yes = el("button", "danger", `Erase all ${n} head-to-head choices`);
     const no = el("button", "", "Keep them");
     yes.type = no.type = "button";
     no.addEventListener("click", () => box.replaceChildren(ask));
     yes.addEventListener("click", async () => {
       box.replaceChildren("Erasing…");
-      state[kind] = {};
-      if (kind === "votes") { state.history = []; state.skipped = []; } else { state.duelHistory = []; state.pair = null; }
+      state.duels = {};
+      state.duelHistory = [];
+      state.pair = null;
       await persistAll();
       refresh();
     });
@@ -1381,8 +1131,8 @@ function buildAbout() {
   const models = [...new Set(state.questions.map((q) => q.label))];
   view.append(
     el("p", "kicker", "About"),
-    el("h1", "title headline", `One prompt, ${models.length} models.`),
-    el("p", "dek", "Each model was given the prompt below, word for word, three separate times. Their answers are the questions on this ballot."),
+    el("h1", "title headline", "The prompt"),
+    el("p", "dek", "Each model was given the prompt below three separate times. Questions are paired up randomly in broad topic groups."),
     el("pre", "prompt", state.prompt || "The prompt didn't load. Reload the page to try again."),
     note("Models: " + models.join(", ") + "."),
   );
@@ -1391,7 +1141,7 @@ function buildAbout() {
 
 /* ---------- Routing and refresh ---------- */
 
-const ROUTES = { "#standings": "standings", "#standings/everyone": "standings", "#about": "about", "#solo": "vote", "#thumbs": "vote", "#vote": "vote" };
+const ROUTES = { "#standings": "standings", "#standings/everyone": "standings", "#about": "about" };   // anything else is head to head
 
 function show(view, animate = true) {
   state.view = view;
@@ -1409,9 +1159,6 @@ function show(view, animate = true) {
     const node = buildAbout();
     if (animate) node.classList.add("stage-in");
     stage.replaceChildren(node);
-  } else if (view === "vote") {
-    stage.replaceChildren(buildVoteView());
-    showCurrent();
   } else {
     stage.replaceChildren(buildDuelView());
     showPair();
@@ -1425,45 +1172,33 @@ function route() {
   show(ROUTES[location.hash] || "duel");
 }
 
-// Something changed underneath the current view (a vote flipped in the ledger,
-// an erase, or another device saved votes): redraw without replaying entrances.
+// Something changed underneath the current view (an erase, or another device
+// saved votes): redraw without replaying entrances.
 function refresh() {
   if (!state.ready) return;
   renderStrip();
   if (state.view === "standings") return show("standings", false);
   if (state.view === "about" || busy) return;
-  if (state.view === "vote") {
-    if (!state.current || state.votes[state.current.id]) showCurrent();
-    else ui.undo.disabled = !state.history.length;
-  } else if (!state.pair || state.duels[pairKey(state.pair.left, state.pair.right)]) {
-    showPair();
-  }
+  if (!state.pair || state.duels[pairKey(state.pair.left, state.pair.right)]) showPair();
+  else syncIntro();
 }
 
 document.addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   const key = e.key.toLowerCase();
-  if (state.view === "vote") {
-    if (key === "arrowright" || key === "k") castVote(1);
-    else if (key === "arrowleft" || key === "j") castVote(-1);
-    else if (key === "s") skip();
-    else if (key === "u" || key === "z") undo();
-    else return;
-  } else if (state.view === "duel") {
-    if (key === "arrowleft" || key === "j") decide("left");
-    else if (key === "arrowright" || key === "k") decide("right");
-    else if (key === "arrowdown" || key === "t") decide("tie");
-    else if (key === "d") toggleDetails();
-    else if (key === "u" || key === "z") undoDuel();
-    else return;
-  } else return;
+  if (state.view !== "duel") return;
+  if (key === "arrowleft" || key === "j") decide("left");
+  else if (key === "arrowright" || key === "k") decide("right");
+  else if (key === "arrowdown" || key === "t") decide("tie");
+  else if (key === "d") toggleDetails();
+  else if (key === "u" || key === "z") undoDuel();
+  else return;
   e.preventDefault();
 });
 
 async function start(saved = {}) {
   if (saved.votes) state.votes = { ...saved.votes };
   if (saved.duels) state.duels = { ...saved.duels };
-  if (Array.isArray(saved.skipped)) state.skipped = [...saved.skipped];
   if (saved.pair) state.pair = saved.pair;
   state.details = !!saved.details;
   try {
@@ -1480,7 +1215,6 @@ async function start(saved = {}) {
     $(".loading-rule")?.remove();
     return;
   }
-  state.order = shuffled(state.questions, mulberry32(SEED));
   state.byId = Object.fromEntries(state.questions.map((q) => [q.id, q]));
   for (const q of state.questions) if (q.theme) (state.themes[q.theme] ||= []).push(q);
   lastT = Math.max(0, ...Object.values(state.votes).map((v) => v.t || 0), ...Object.values(state.duels).map((d) => d.t || 0));
@@ -1488,7 +1222,7 @@ async function start(saved = {}) {
   route();
   addEventListener("hashchange", route);
   window.claude?.hot?.snapshot?.(() => ({
-    votes: state.votes, duels: state.duels, skipped: state.skipped, pair: state.pair, details: state.details,
+    votes: state.votes, duels: state.duels, pair: state.pair, details: state.details,
   }));
 }
 

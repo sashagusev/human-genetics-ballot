@@ -84,8 +84,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   letter-spacing: -.022em; text-wrap: balance;
 }
 
-/* ---------- Vote view ---------- */
-.vote, .loading {
+/* ---------- Loading ---------- */
+.loading {
   position: relative; min-height: 100%;
   display: grid; align-content: center; gap: 24px;
   padding: clamp(28px, 6vh, 72px) var(--gutter);
@@ -97,12 +97,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
   background: var(--ink); animation: sweep 1.3s ease-in-out infinite;
 }
 
-.card {
-  position: relative; z-index: 1; max-width: 780px;
-  display: grid; gap: 20px;
-  touch-action: pan-y; will-change: transform;
-}
-.card.dragging { user-select: none; cursor: grabbing; }
 .kicker-row { display: flex; gap: 14px; align-items: baseline; min-height: 16px; }
 .milestone { color: var(--ink); opacity: 0; }
 .milestone.show { animation: flash 2.6s var(--ease) both; }
@@ -120,27 +114,11 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .notes dd { margin: 0; font-size: 14.5px; line-height: 1.5; }
 @media (max-width: 620px) { .notes { grid-template-columns: 1fr; gap: 16px; } .question { font-size: 16.5px; } }
 
-/* Sticky, so the vote buttons stay on screen when a card is taller than the window. */
+/* Sticky, so the buttons stay on screen when a pair is taller than the window. */
 .controls { position: sticky; bottom: 0; z-index: 2; max-width: 780px; display: flex; align-items: center; gap: 12px; padding: 12px 0; background: var(--paper); }
 @media (max-width: 620px) {
-  /* On a phone the card can be taller than the screen: keep the vote buttons in reach. */
-  .vote { align-content: start; padding-bottom: 0; }
   .controls { flex-wrap: wrap; padding: 12px 0 14px; border-top: 1px solid var(--rule); }
 }
-.vote-btn {
-  --tint: 0%;
-  display: inline-flex; align-items: center; gap: 10px;
-  height: 48px; padding: 0 18px; white-space: nowrap;
-  border: 1px solid var(--ink); border-radius: 0;
-  background: color-mix(in srgb, var(--c) var(--tint), transparent);
-  font-family: var(--ui); font-size: 14px; font-weight: 600;
-  transition: background .18s, color .18s, border-color .18s, transform .12s;
-}
-.vote-btn.up { --c: var(--up); }
-.vote-btn.down { --c: var(--down); }
-.vote-btn:hover, .vote-btn.hot { background: var(--c); border-color: var(--c); color: var(--paper); }
-.vote-btn:active { transform: scale(.96); }
-.vote-btn svg { width: 20px; height: 20px; flex: none; }
 kbd {
   font-family: var(--mono); font-size: 11px; font-weight: 500;
   min-width: 20px; padding: 2px 5px; text-align: center;
@@ -154,7 +132,7 @@ kbd {
 .quiet:hover:not(:disabled) { color: var(--ink); }
 .quiet:disabled { opacity: .35; cursor: default; }
 .spacer { flex: 1 1 8px; }
-@media (max-width: 620px) { .vote-btn { flex: 1 1 140px; justify-content: center; } .vote-btn kbd, .quiet kbd { display: none; } .spacer { display: none; } }
+@media (max-width: 620px) { .quiet kbd { display: none; } .spacer { display: none; } }
 
 .fly {
   position: fixed; z-index: 50; left: 0; top: 0;
@@ -167,6 +145,9 @@ kbd {
   min-height: 100%; display: grid; align-content: center; gap: 22px;
   padding: clamp(24px, 5vh, 56px) clamp(20px, 6vw, 96px);
 }
+/* The instruction above a voter's first pair. Its words rise in like a title's and slide out after the first choice. */
+.intro { max-width: 1180px; font-size: clamp(17px, 1.45vw, 21px); font-weight: 500; line-height: 1.3; letter-spacing: -.01em; }
+.intro[hidden] { display: none; }
 .pair {
   display: grid; grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
   column-gap: clamp(22px, 3.4vw, 56px); row-gap: 18px; max-width: 1180px;
@@ -211,7 +192,6 @@ kbd {
 .slot[data-v="tie"] i { top: calc(50% - 2px); width: 4px; height: 4px; border-radius: 50%; background: var(--muted); transform-origin: 50% 50%; }
 
 /* Standings additions */
-.section-head { margin: 44px 0 0; padding-top: 22px; border-top: 1px solid var(--ink); font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .matrix-wrap { overflow-x: auto; }
 .matrix { border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
 .matrix th { font-family: var(--ui); }
@@ -242,14 +222,10 @@ kbd {
   transform: translateX(-50%) scaleY(0);
   transition: transform .42s cubic-bezier(.2, 1.5, .4, 1);
 }
-.slot[data-v="up"] i { bottom: 50%; background: var(--up); transform-origin: 50% 100%; }
-.slot[data-v="down"] i { top: 50%; background: var(--down); transform-origin: 50% 0; }
 .slot.on i { transform: translateX(-50%) scaleY(1); }
 .ticks.ripple .slot.on i { animation: bump .5s var(--ease) calc(var(--i) * 7ms); }
 .tally { font-variant-numeric: tabular-nums; white-space: nowrap; display: flex; gap: 14px; }
 .tally b { font-weight: 600; color: var(--ink); }
-.tally .u b { color: var(--up); }
-.tally .d b { color: var(--down); }
 @media (max-width: 620px) { .wordmark { display: none; } }
 @media (max-width: 760px) { .strip-label { display: none; } .strip { grid-template-columns: minmax(0, 1fr) auto; gap: 14px; } .tally .left { display: none; } }
 
@@ -303,6 +279,8 @@ figure { margin: 26px 0 0; display: grid; gap: 14px; }
 .mchart.theirs .mrow.lead .dot { border-color: var(--up); }
 .peek-link { display: block; width: fit-content; margin-bottom: 6px; color: var(--up); font-size: 18px; font-weight: 600; text-underline-offset: 4px; }
 .peek-link::after { content: " \2192"; }
+/* A correlation chart runs from -1 to 1: mark zero. */
+.signed .mrow:not(.axis) .track::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; margin-left: -.5px; background: var(--ink); opacity: .45; }
 .fig-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; }
 .sorter { display: inline-flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 .seg { display: inline-flex; }
@@ -321,26 +299,12 @@ figure { margin: 26px 0 0; display: grid; gap: 14px; }
   .mrow { grid-template-columns: 96px minmax(0, 1fr) 84px; gap: 10px; }
   .mname { font-size: 12px; }
   .mval span { font-size: 10px; white-space: nowrap; }
-  .axis .track span:nth-child(4) { display: none; }   /* 75 would run into 100% */
+  .axis .track span:nth-child(4), .signed .axis .track span:nth-child(2) { display: none; }   /* 75 would run into 100%, and -0.5 into -1 */
 }
 
-.rchart { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 8px; max-width: 520px; font-family: var(--mono); }
-.rcol { display: grid; grid-template-rows: 132px auto; gap: 6px; text-align: center; }
-.rbar-wrap { position: relative; border-bottom: 1px solid var(--ink); display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }
-.rbar-wrap em { font-style: normal; font-size: 11px; font-weight: 500; color: var(--muted); }
-.rbar { width: 100%; height: 0; background: var(--ink); opacity: .82; transition: height .9s var(--ease) var(--delay, 0ms); }
-.in .rbar { height: calc(var(--h) * 1.1px); }
-.rcol > span { font-size: 12px; color: var(--muted); }
-.rcol:first-child > span::before { content: "No. "; }
 
 .ledger { list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--rule); }
 .ledger li { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 12px; align-items: start; padding: 13px 0; border-top: 1px solid var(--rule); }
-.mark { border: 0; background: none; padding: 5px; width: 34px; height: 34px; border-radius: 50%; transition: background .18s, transform .12s; }
-.mark svg { width: 22px; height: 22px; display: block; margin: auto; }
-.mark.up { color: var(--up); }
-.mark.down { color: var(--down); }
-.mark:hover { background: var(--ghost); }
-.mark:active { transform: scale(.9); }
 .l-title { display: block; font-size: 16px; line-height: 1.35; }
 .l-meta { display: block; margin-top: 4px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 
