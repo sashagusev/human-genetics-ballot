@@ -6,7 +6,7 @@
 // Bradley-Terry model.
 //
 // Every voter has one ballot, and everyone can read all of them, so the
-// standings can set your results beside everyone else's:
+// standings can set your results beside those of all voters pooled (you included):
 //   ballots/<voter id>   {votes: {<questionId>: {v: 1 | -1, t: ms}},
 //                         duels: {<idA>__<idB>: {w: "a" | "b" | "tie", t: ms}}}   (ids sorted, a < b)
 // `votes` holds thumbs up / down from the Solo page, which has been removed:
@@ -68,8 +68,8 @@ const state = {
   details: false,   // head to head: show "why it matters" and "path to an answer"
   introDone: false, // head to head: a choice has been made since the page loaded, so the instruction is gone
   view: "duel",
-  sortBy: "mine",   // standings: order the figures by "mine" or by everyone else's ("others") ranking
-  peek: false,      // standings: a visitor without enough votes asked to see everyone else's results
+  sortBy: "mine",   // standings: order the figures by "mine" or by the all-voter ("others") ranking
+  peek: false,      // standings: a visitor without enough votes asked to see the all-voter results
   prompt: "",       // the survey prompt, shown on the About page
   ready: false,
   note: "",         // a storage problem, shown in the strip
@@ -109,7 +109,7 @@ async function artifactBackend() {
   const mine = me ? db.doc("ballots/" + me) : null;
   return {
     me,
-    privacy: "Your votes are saved under an anonymous id and pooled into the \"everyone else\" figures that other voters see. No names are stored with them, but the page's owner and other voters' browsers can read each ballot, and the owner can usually see who has opened the page.",
+    privacy: "Your votes are saved under an anonymous id and pooled into the \"all voters\" figures that everyone sees. No names are stored with them, but the page's owner and other voters' browsers can read each ballot, and the owner can usually see who has opened the page.",
     subscribe: (onBallots, onError) => db.collection("ballots").onSnapshot(
       (snap) => onBallots(Object.fromEntries(snap.docs.map((d) => [d.id, d.data()])), !snap.metadata.fromCache),
       onError,
@@ -162,7 +162,7 @@ async function supabaseBackend(config) {
   };
   return {
     me,
-    privacy: "Your votes are saved under a random id kept in this browser and pooled into the \"everyone else\" figures that other voters see. No name or account is stored with them, but anyone with the link can read every ballot. Clearing this site's data in your browser cuts you off from your ballot.",
+    privacy: "Your votes are saved under a random id kept in this browser and pooled into the \"all voters\" figures that everyone sees. No name or account is stored with them, but anyone with the link can read every ballot. Clearing this site's data in your browser cuts you off from your ballot.",
     subscribe: (onBallots, onError) => { listener = onBallots; load().catch(onError); },
     refresh: () => { if (Date.now() - loadedAt > 15000) load().catch(() => {}); },
     merge: async (patch) => {
@@ -213,7 +213,8 @@ function parseBallot(data) {
   return out;
 }
 
-// Pool everyone else's ballots. Each choice counts once, whoever made it.
+// Pool everyone else's ballots. Each choice counts once, whoever made it. The standings add my own
+// choices to these for the "all voters" figures, so those are the same whoever is looking.
 function setOthers(ballots) {
   const others = { duels: [], duelVoters: 0 };
   for (const ballot of ballots) {
@@ -799,9 +800,9 @@ const CORR = { cls: " signed", ticks: ["−1", "−0.5", "0", "0.5", "1"], text:
 const corrPos = (a) => ({ x: (a.r + 1) / 2, lo: (a.lo + 1) / 2, hi: (a.hi + 1) / 2 });
 
 // rows: [{key, label, x, lo, hi, runs: [x], small, empty, emptyText, lead, other: {x, lo, hi}}] with x, lo, hi on 0-1.
-// The row marked `lead` is the leader, or else the first non-empty row. `other` is everyone
-// else's value for the same model, drawn as an open circle on a second line. `cls` "theirs"
-// draws the main series as open circles too, for a chart of everyone else alone.
+// The row marked `lead` is the leader, or else the first non-empty row. `other` is
+// the all-voter value for the same model, drawn as an open circle on a second line. `cls` "theirs"
+// draws the main series as open circles too, for a chart of all voters alone.
 function dotChart(rows, animate, cls = "", scale = SHARE) {
   const paired = rows.some((r) => r.other);
   const chart = el("div", "mchart" + (paired ? " paired" : "") + (cls ? " " + cls : "") + scale.cls);
@@ -838,7 +839,7 @@ function dotChart(rows, animate, cls = "", scale = SHARE) {
     }
     if (r.other) {
       track.append(mark("ci other", { lo: r.other.lo, hi: r.other.hi }), mark("dot other", { x: r.other.x }));
-      val.append(el("span", "theirs", "others " + (scale.text ? scale.text(r.other.x) : pct(r.other.x))));
+      val.append(el("span", "theirs", "all " + (scale.text ? scale.text(r.other.x) : pct(r.other.x))));
     }
     row.append(el("div", "mname", r.label), track, val);
     chart.append(row);
@@ -846,12 +847,12 @@ function dotChart(rows, animate, cls = "", scale = SHARE) {
   return chart;
 }
 
-// The key for a two-series chart, with who "everyone else" is. alone: a chart of everyone else only.
+// The key for a two-series chart, with how many voters "all voters" is. alone: a chart of all voters only.
 function legend(voters, n, noun, alone) {
   const p = el("p", "legend");
   const item = (cls, text) => { const span = el("span"); span.append(el("i", "key " + cls), text); return span; };
   if (!alone) p.append(item("you", "You"));
-  p.append(item("other", `Everyone else: ${voters} ${voters === 1 ? "voter" : "voters"}, ${n} ${noun}`));
+  p.append(item("other", `All voters: ${voters} ${voters === 1 ? "person" : "people"}, ${n} ${noun}`));
   return p;
 }
 
@@ -859,7 +860,7 @@ function legend(voters, n, noun, alone) {
 function sorter() {
   const box = el("div", "sorter");
   const seg = el("span", "seg");
-  for (const [value, text] of [["mine", "Your ranking"], ["others", "Everyone else's"]]) {
+  for (const [value, text] of [["mine", "Your ranking"], ["others", "All voters'"]]) {
     const b = el("button", "", text);
     b.type = "button";
     b.setAttribute("aria-pressed", String(state.sortBy === value));
@@ -937,7 +938,7 @@ const note = (text, lede) => el("p", "fig-note" + (lede ? " lede" : ""), text);
 const AGREE_TITLE = "Correlation between each model's own ranking of its questions and how they fared";
 const AGREE_NOTE = `Each model ranked its ten questions from 1 (most important) to 10, in each of three runs. This is the rank correlation (Spearman) between that rank and the share of pairs a question won, ties counted as half a win, over the model's questions judged at least once. At 1 the model's top-ranked questions won most often, at 0 its ranking says nothing about which questions won, at −1 its lowest-ranked questions won most. Lines are 95% intervals from resampling the questions. A model needs ${AGREE_MIN} judged questions to be shown.`;
 
-// s: my standings. o: everyone else's, or null when nobody else has voted.
+// s: my standings. o: the standings of all voters pooled, me included, or null when nobody else has voted.
 function duelFigures(s, o, animate) {
   const out = [];
   const theirs = o && Object.fromEntries(o.rows.map((r) => [r.model, r]));
@@ -948,14 +949,14 @@ function duelFigures(s, o, animate) {
   if (o) {
     const both = s.rows.filter((r) => r.n && theirs[r.model].n);
     const leader = o.rows[0];
-    compare = `Among everyone else, ${leader.label} leads.` +
-      (o.list.length >= UNLOCK_DUELS && both.length >= 4
-        ? ` Across the ${both.length} models you have both judged, your ranking and theirs have a rank correlation of ${rankCorrelation(both.map((r) => r.score), both.map((r) => theirs[r.model].score)).toFixed(2)} (1 is the same order, 0 unrelated, -1 reversed).`
-        : " They have not made enough choices yet for a fair comparison of rankings.");
+    compare = `Among all voters, ${leader.label} leads.` +
+      (both.length >= 4
+        ? ` Across the ${both.length} models you have judged, your ranking and the all-voter ranking have a rank correlation of ${rankCorrelation(both.map((r) => r.score), both.map((r) => theirs[r.model].score)).toFixed(2)} (1 is the same order, 0 unrelated, -1 reversed).`
+        : "");
   }
   out.push(figure(
     "Chance each model's question beats an average rival in the same area",
-    o ? tools(legend(state.others.duelVoters, o.list.length, "choices"), sorter()) : null,
+    o ? tools(legend(o.voters, o.list.length, "choices"), sorter()) : null,
     compare ? note(compare, true) : null,
     dotChart(order.map((r) => ({
       key: "duel:" + r.model, label: r.label, empty: !r.n, lead: r === s.rows[0] && r.n > 0, x: r.score, lo: r.ci[0], hi: r.ci[1],
@@ -963,14 +964,14 @@ function duelFigures(s, o, animate) {
       other: theirs && theirs[r.model].n ? { x: theirs[r.model].score, lo: theirs[r.model].ci[0], hi: theirs[r.model].ci[1] } : null,
     })), animate),
     note("Strengths from a Bradley-Terry model fitted to the choices, with ties counted as half a win each. Lines are 95% intervals from resampling the choices. Under each share is the model's record in your choices: pairs won–lost. Every model is also given one drawn pair against an average opponent, which steadies the estimates early on." +
-      (o ? " Everyone else's choices are pooled, so a person who has made more choices counts for more. The model named in blue leads your ranking, whichever order is shown." : " Nobody else has voted yet; their results will appear here beside yours.")),
+      (o ? " The all-voter figures pool everyone's choices, yours included, so a person who has made more choices counts for more. The model named in blue leads your ranking, whichever order is shown." : " Nobody else has voted yet; their results will appear here beside yours.")),
   ));
 
-  // Who beat whom: mine, then everyone else's, both in the order chosen above
+  // Who beat whom: mine, then all voters', both in the order chosen above
   const cells = "Each cell is the row model's record against the column model: pairs won–lost, ties left out.";
-  const ordered = o ? ` Models are in the order of ${byOthers ? "everyone else's" : "your"} ranking.` : "";
+  const ordered = o ? ` Models are in the order of ${byOthers ? "the all-voter" : "your"} ranking.` : "";
   out.push(figure("Who beat whom in your choices", matrix(s, order), note(cells + ordered)));
-  if (o) out.push(figure("Who beat whom among everyone else", matrix(o, order), note(`The same table for the ${o.list.length} pooled choices of everyone else.` + ordered)));
+  if (o) out.push(figure("Who beat whom among all voters", matrix(o, order), note(`The same table for the ${o.list.length} pooled choices of all voters, yours included.` + ordered)));
 
   // Does each model's own ranking of its questions match how they fared?
   const agreeRows = order.map((r) => {
@@ -985,40 +986,40 @@ function duelFigures(s, o, animate) {
     const share = (st) => `${st.rankAgree} of ${st.rankDecided} pairs (${pct(st.rankAgree / st.rankDecided)})`;
     const pairs = s.rankDecided
       ? `When two questions carried different ranks from their own models, you picked the higher-ranked one in ${share(s)}.` +
-        (o && o.rankDecided ? ` Everyone else did in ${share(o)}.` : "")
+        (o && o.rankDecided ? ` All voters together did in ${share(o)}.` : "")
       : "";
     out.push(figure(
       AGREE_TITLE,
-      o ? legend(state.others.duelVoters, o.list.length, "choices") : null,
+      o ? legend(o.voters, o.list.length, "choices") : null,
       pairs ? note(pairs, true) : null,
       dotChart(agreeRows, animate, "", CORR),
       note(AGREE_NOTE + " Under each value is how many of the model's 30 questions you have judged." + ordered),
     ));
   }
 
-  // Best individual questions: mine, then everyone else's
+  // Best individual questions: mine, then all voters'
   const mine = bestQuestions(s.record, 12);
   if (mine) out.push(figure("Questions with the best records in your choices", mine, buildReset(s.list.length)));
   const others = o && bestQuestions(o.record, 8);
-  if (others) out.push(figure("Questions with the best records among everyone else", others));
+  if (others) out.push(figure("Questions with the best records among all voters", others));
   return out;
 }
 
-// Everyone else's results on their own, for a visitor who has not voted enough to have standings.
+// The all-voter results on their own, for a visitor who has not voted enough to have standings.
 // The lists of single questions are left out: they would show which model wrote which question.
 function othersOnly(view, o, own, animate) {
   const [a, b] = o.rows;
   const settled = o.ahead >= 0.95;
-  const voters = state.others.duelVoters;
+  const voters = o.voters;
   const agreeRows = o.rows.map((r) => {
     const x = o.agree[r.model];
     return { key: "agree:" + r.model, label: r.label, empty: !x, emptyText: "Too few judged", ...(x ? { ...corrPos(x), small: `${x.n} questions` } : {}) };
   });
   view.append(
-    el("p", "kicker", `Everyone else's standings after ${o.list.length} head-to-head choices`),
-    el("h1", "title headline", settled ? `Other voters like ${a.label} most.` : `${a.label} leads among other voters, but it isn't settled.`),
+    el("p", "kicker", `All voters' standings after ${o.list.length} head-to-head choices`),
+    el("h1", "title headline", settled ? `Voters like ${a.label} most.` : `${a.label} leads among all voters, but it isn't settled.`),
     el("p", "dek",
-      `${voters} other ${voters === 1 ? "voter has" : "voters have"} made these choices. ${a.label}'s questions won ${a.win} of the ${a.win + a.loss} pairs decided for or against them.` +
+      `${voters} ${voters === 1 ? "person has" : "people have"} made these choices. ${a.label}'s questions won ${a.win} of the ${a.win + a.loss} pairs decided for or against them.` +
       (b && b.n ? ` ${b.label} is next with ${b.win} of ${b.win + b.loss}.` : "") +
       (settled ? "" : ` ${a.label} stays ahead in ${pct(o.ahead)} of resampled ballots; 95% would settle it.`)),
     own,
@@ -1031,13 +1032,13 @@ function othersOnly(view, o, own, animate) {
       })), animate, "theirs"),
       note("Strengths from a Bradley-Terry model fitted to the pooled choices, with ties counted as half a win each. Lines are 95% intervals from resampling the choices. Under each share is the model's record: pairs won–lost. A person who has made more choices counts for more."),
     ),
-    figure("Who beat whom among everyone else", matrix(o, o.rows), note("Each cell is the row model's record against the column model: pairs won–lost, ties left out.")),
+    figure("Who beat whom among all voters", matrix(o, o.rows), note("Each cell is the row model's record against the column model: pairs won–lost, ties left out.")),
   );
   if (agreeRows.some((r) => !r.empty)) {
     view.append(figure(
       AGREE_TITLE,
       legend(voters, o.list.length, "choices", true),
-      o.rankDecided ? note(`When two questions carried different ranks from their own models, other voters picked the higher-ranked one in ${o.rankAgree} of ${o.rankDecided} pairs (${pct(o.rankAgree / o.rankDecided)}).`, true) : null,
+      o.rankDecided ? note(`When two questions carried different ranks from their own models, voters picked the higher-ranked one in ${o.rankAgree} of ${o.rankDecided} pairs (${pct(o.rankAgree / o.rankDecided)}).`, true) : null,
       dotChart(agreeRows, animate, "theirs", CORR),
       note(AGREE_NOTE + " Under each value is how many of the model's 30 questions have been judged."),
     ));
@@ -1047,8 +1048,10 @@ function othersOnly(view, o, own, animate) {
 function buildStandings(animate) {
   const view = el("section", "standings");
   const s = duelStandings();
+  // All voters: everyone else's choices plus mine as they stand now. Shown once somebody else has voted.
   const theirDuels = state.others.duels.filter((d) => state.byId[d.a] && state.byId[d.b]);
-  const o = theirDuels.length ? duelStandings(theirDuels) : null;
+  const o = theirDuels.length ? duelStandings([...theirDuels, ...s.list]) : null;
+  if (o) o.voters = state.others.duelVoters + (s.list.length ? 1 : 0);
   const settle = () => view.classList.add("in");
   const enter = () => { if (animate && !reduceMotion) requestAnimationFrame(() => requestAnimationFrame(settle)); else settle(); };
 
@@ -1058,7 +1061,7 @@ function buildStandings(animate) {
     const soFar = `So far: ${s.list.length} ${s.list.length === 1 ? "pair" : "pairs"}. `;
     if (state.peek && o) {
       const own = el("p", "dek");
-      own.append(`Your own results will appear beside theirs once you have judged ${UNLOCK_DUELS} pairs head to head. ${soFar}`, back, ".");
+      own.append(`Your own results will appear beside these once you have judged ${UNLOCK_DUELS} pairs head to head. ${soFar}`, back, ".");
       othersOnly(view, o, own, animate);
     } else {
       const p = el("p", "dek");
@@ -1066,8 +1069,8 @@ function buildStandings(animate) {
       view.append(el("p", "kicker", "Standings"), el("h1", "title headline", "Not enough votes yet."), p);
       const more = el("p", "dek");
       if (o) {
-        const voters = state.others.duelVoters;
-        const peek = el("a", "peek-link", "See the results from everyone else");
+        const voters = o.voters;
+        const peek = el("a", "peek-link", "See the results from all voters");
         peek.href = "#standings/everyone";
         more.append(peek, `${voters} ${voters === 1 ? "person has" : "people have"} voted so far. Model names are shown there, so vote first if you want to judge blind.`);
       } else if (store.backend) {

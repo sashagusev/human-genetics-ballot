@@ -264,7 +264,7 @@ figure { margin: 26px 0 0; display: grid; gap: 14px; }
 .in .ci { width: calc((var(--hi) - var(--lo)) * 1%); }
 .in .run { left: calc(var(--x) * 1%); opacity: 1; }
 .in .dot { left: calc(var(--x) * 1%); }
-/* Two series: mine on the upper line, everyone else's as an open circle on the lower one. */
+/* Two series: mine on the upper line, all voters' as an open circle on the lower one. */
 .paired .mrow:not(.axis) { height: 64px; }
 .paired .ci:not(.other), .paired .dot:not(.other) { top: 34%; }
 .ci.other, .dot.other { top: 68%; }
@@ -274,7 +274,7 @@ figure { margin: 26px 0 0; display: grid; gap: 14px; }
 .key { width: 11px; height: 11px; border-radius: 50%; background: var(--ink); flex: none; }
 .key.other { background: var(--paper); border: 2px solid var(--ink); }
 .mval .theirs { display: block; }
-/* A chart of everyone else alone: their open circles on the single line. */
+/* A chart of all voters alone: their open circles on the single line. */
 .mchart.theirs .dot, .mchart.theirs .mrow.lead .dot { background: var(--paper); border: 2px solid var(--ink); }
 .mchart.theirs .mrow.lead .dot { border-color: var(--up); }
 .peek-link { display: block; width: fit-content; margin-bottom: 6px; color: var(--up); font-size: 18px; font-weight: 600; text-underline-offset: 4px; }
