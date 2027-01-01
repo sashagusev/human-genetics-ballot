@@ -66,6 +66,7 @@ const state = {
   duelHistory: [],  // head to head: {key, left, right} decided this session, for undo
   pair: null,       // head to head: {left, right} question ids on screen
   details: false,   // head to head: show "why it matters" and "path to an answer"
+  introDone: false, // head to head: a choice has been made since the page loaded, so the instruction is gone
   view: "duel",
   sortBy: "mine",   // standings: order the figures by "mine" or by everyone else's ("others") ranking
   peek: false,      // standings: a visitor without enough votes asked to see everyone else's results
@@ -625,7 +626,7 @@ function buildDuelView() {
   ui.duelKicker = el("p", "kicker", "Head to head complete");
   ui.milestone = el("span", "kicker milestone");
   kickerRow.append(ui.duelKicker, ui.milestone);
-  // What to do, shown above the first pair only. It leaves once the first choice is made.
+  // What to do, shown above the pair each time the page is loaded. It leaves once a choice is made.
   ui.intro = risingTitle("p", "Select the research question you think is more interesting");
   ui.intro.classList.add("intro");
 
@@ -679,9 +680,9 @@ function toggleDetails() {
   syncDetailsLabel();
 }
 
-// The instruction is on screen only above a voter's very first pair.
+// The instruction is on screen from each load of the page until the first choice made after it.
 function syncIntro() {
-  ui.intro.hidden = !state.pair || duelList().length > 0;
+  ui.intro.hidden = !state.pair || state.introDone;
 }
 // Its words slide up and out one after another. Returns the animations, to wait for and then cancel.
 function leaveIntro() {
@@ -732,6 +733,7 @@ async function decide(choice) {
   if (!pair || busy || state.view !== "duel") return;
   busy = true;
   const introShown = !ui.intro.hidden;
+  state.introDone = true;
   const key = pairKey(pair.left, pair.right);
   const [a, b] = pair.left < pair.right ? [pair.left, pair.right] : [pair.right, pair.left];
   const winner = choice === "tie" ? null : pair[choice];
